@@ -559,15 +559,15 @@ fn is_command_line(command: &str) -> bool {
 #[cfg(desktop)]
 fn mcp_bridge_main() -> ExitCode {
 	let mut port: Option<u16> = None;
-	let mut token: Option<String> = None;
 	let mut args = std::env::args().skip(2);
 	while let Some(arg) = args.next() {
-		match arg.as_str() {
-			"--port" => port = args.next().and_then(|v| v.parse().ok()),
-			"--token" => token = args.next(),
-			_ => {},
+		if arg == "--port" {
+			port = args.next().and_then(|v| v.parse().ok());
 		}
 	}
+	let token = std::env::var(stencil_ai::mcp_bridge::TOKEN_ENV)
+		.ok()
+		.filter(|t| !t.is_empty());
 	let (Some(port), Some(token)) = (port, token) else {
 		return ExitCode::from(2);
 	};

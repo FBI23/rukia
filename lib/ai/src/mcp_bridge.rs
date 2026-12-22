@@ -27,15 +27,19 @@ use crate::{ToolDef, ToolResult};
 
 /// MCP protocol version advertised by the bridge.
 const MCP_VERSION: &str = "2024-11-05";
+/// Environment variable carrying the loopback MCP bridge token to the stdio
+/// relay subprocess (kept off argv so other local users cannot read it).
+pub const TOKEN_ENV: &str = "STENCIL_MCP_BRIDGE_TOKEN";
 
 /// Callback executing a host tool call from an MCP client.
 pub type ToolHandler = Arc<dyn Fn(&str, Value) -> ToolResult + Send + Sync>;
 
 /// Running loopback MCP server; dropping it stops accepting connections.
 pub struct Server {
-	port:     u16,
-	token:    String,
-	shutdown: Option<oneshot::Sender<()>>,
+	port:       u16,
+	token:      String,
+	tool_names: Vec<String>,
+	shutdown:   Option<oneshot::Sender<()>>,
 }
 
 impl Server {
@@ -48,6 +52,7 @@ impl Server {
 		std_listener.set_nonblocking(true)?;
 		let port = std_listener.local_addr()?.port();
 		let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+		let tool_names = tools.iter().map(|t| t.name.clone()).collect();
 		let tools: Arc<[ToolDef]> = tools.into();
 		let server_token = token.clone();
 		async_io(Qos::User).spawn(async move {
@@ -72,7 +77,13 @@ impl Server {
 				}
 			}
 		});
-		Ok(Self { port, token, shutdown: Some(shutdown_tx) })
+		Ok(Self { port, token, tool_names, shutdown: Some(shutdown_tx) })
+	}
+
+	/// Tool names exposed by this bridge server.
+	#[must_use]
+	pub fn tool_names(&self) -> &[String] {
+		&self.tool_names
 	}
 
 	/// Loopback port the server listens on.
@@ -89,9 +100,9 @@ impl Server {
 
 	/// Builds an ACP `McpServer` descriptor pointing to this bridge.
 	///
-	/// Prefers universal stdio transport via `bridge_exe mcp-bridge --port P
-	/// --token T` when an executable is provided; otherwise uses HTTP when
-	/// supported.
+	/// Prefers universal stdio transport via `bridge_exe mcp-bridge --port P`
+	/// with the auth secret in [`TOKEN_ENV`] when an executable is provided;
+	/// otherwise uses HTTP when supported.
 	#[must_use]
 	pub fn acp_spec(
 		&self,
@@ -100,13 +111,15 @@ impl Server {
 		supports_http: bool,
 	) -> Option<acp::McpServer> {
 		if let Some(exe) = bridge_exe {
-			return Some(acp::McpServer::Stdio(acp::McpServerStdio::new(name, exe).args(vec![
-				String::from("mcp-bridge"),
-				String::from("--port"),
-				self.port.to_string(),
-				String::from("--token"),
-				self.token.clone(),
-			])));
+			return Some(acp::McpServer::Stdio(
+				acp::McpServerStdio::new(name, exe)
+					.args(vec![
+						String::from("mcp-bridge"),
+						String::from("--port"),
+						self.port.to_string(),
+					])
+					.env(vec![acp::EnvVariable::new(TOKEN_ENV, self.token.clone())]),
+			));
 		}
 		if supports_http {
 			return Some(acp::McpServer::Http(
@@ -127,8 +140,8 @@ impl Drop for Server {
 	}
 }
 
-/// Runs the stdio <-> loopback TCP relay invoked as `<exe> mcp-bridge --port P
-/// --token T`.
+/// Runs the stdio <-> loopback TCP relay invoked as `<exe> mcp-bridge --port P`
+/// with the auth secret supplied via [`TOKEN_ENV`].
 pub fn run_stdio_bridge(port: u16, token: &str) -> io::Result<()> {
 	let mut stream = TcpStream::connect(("127.0.0.1", port))?;
 	stream.set_nodelay(true)?;

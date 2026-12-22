@@ -49,7 +49,7 @@ impl AiGateway {
 
 impl Gateway for AiGateway {
 	fn post(&self, ticket: u64, path: &str, body: &Value, timeout: Duration) {
-		let cfg = (self.config)();
+		let config = Arc::clone(&self.config);
 		let fallback = self.fallback.clone();
 		let cwd = self.cwd.clone();
 		let answers = Arc::clone(&self.answers);
@@ -57,6 +57,7 @@ impl Gateway for AiGateway {
 		let path = path.to_owned();
 		let body = body.clone();
 		let spawned = Builder::new("git-ai-post", Qos::User).spawn(move || {
+			let cfg = (config)();
 			let answer = dispatch_post(&cfg, fallback.as_deref(), &cwd, &path, &body, timeout);
 			let mut guard = answers.lock();
 			if !guard.canceled.remove(&ticket) {
@@ -107,10 +108,10 @@ pub fn dispatch_post(
 	let path_env = std::env::var_os("PATH").unwrap_or_default();
 	let dirs = stencil_acp::Dirs::current();
 	match cfg.resolve(&env, &path_env, dirs.as_ref()) {
-		backend @ (ResolvedBackend::OpenAiCompat { .. } | ResolvedBackend::Anthropic { .. }) => {
+		Ok(backend @ (ResolvedBackend::OpenAiCompat { .. } | ResolvedBackend::Anthropic { .. })) => {
 			stencil_ai::http::chat_complete(&backend, body, timeout).map_err(|e| e.to_string())
 		},
-		ResolvedBackend::Acp(agent) => {
+		Ok(ResolvedBackend::Acp(agent)) => {
 			let Some(dirs) = dirs else {
 				return Err(String::from("no state directory available for ACP agent"));
 			};
@@ -128,10 +129,11 @@ pub fn dispatch_post(
 				}]
 			}))
 		},
-		ResolvedBackend::Legacy => match fallback {
+		Ok(ResolvedBackend::Legacy) => match fallback {
 			Some(run) => run(path, body, timeout),
 			None => Err(stencil_ai::AiError::Unconfigured.to_string()),
 		},
+		Err(err) => Err(err.to_string()),
 	}
 }
 

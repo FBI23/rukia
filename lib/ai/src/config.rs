@@ -8,6 +8,8 @@ use stencil_acp::{
 	catalog::{self, Agent, Custom, Inputs},
 };
 
+use crate::AiError;
+
 /// Default OpenAI API base URL.
 pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 /// Default OpenAI model for completions and assistant tasks.
@@ -120,13 +122,16 @@ pub enum ResolvedBackend {
 impl AiConfig {
 	/// Resolves the concrete backend using `env`, `path`, and optional ACP
 	/// `dirs`.
-	#[must_use]
+	///
+	/// Explicit provider or agent selections return [`AiError::Config`] when
+	/// they cannot be satisfied rather than silently falling back to another
+	/// backend.
 	pub fn resolve(
 		&self,
 		env: &dyn Fn(&str) -> Option<String>,
 		path: &OsStr,
 		dirs: Option<&Dirs>,
-	) -> ResolvedBackend {
+	) -> Result<ResolvedBackend, AiError> {
 		let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
 		let explicit_key = self
 			.api_key
@@ -140,7 +145,9 @@ impl AiConfig {
 		let openai_key = explicit_key
 			.clone()
 			.or_else(|| non_empty(env("OPENAI_API_KEY")));
-		let anthropic_key = explicit_key.or_else(|| non_empty(env("ANTHROPIC_API_KEY")));
+		let anthropic_key = explicit_key
+			.clone()
+			.or_else(|| non_empty(env("ANTHROPIC_API_KEY")));
 		let openai_base =
 			non_empty(env("OPENAI_BASE_URL")).unwrap_or_else(|| String::from(DEFAULT_OPENAI_BASE_URL));
 
@@ -170,8 +177,15 @@ impl AiConfig {
 			}
 		};
 
-		let detect_acp = || -> Option<Agent> {
-			let dirs = dirs?;
+		let wanted = self.acp_agent.trim();
+		let detect_acp = || -> Result<Option<Agent>, AiError> {
+			let Some(dirs) = dirs else {
+				return if wanted.is_empty() {
+					Ok(None)
+				} else {
+					Err(AiError::Config(format!("ACP agent `{wanted}` is not installed or ready")))
+				};
+			};
 			let cached = stencil_acp::registry::load(dirs);
 			let agents = catalog::detect(&Inputs {
 				path,
@@ -183,37 +197,51 @@ impl AiConfig {
 			// exist even before the adapter package is installed; verify the
 			// launch spec actually resolves.
 			let ready = |a: &Agent| a.available && stencil_acp::launch::spec(a, dirs, path).is_ok();
-			let wanted = self.acp_agent.trim();
-			if !wanted.is_empty()
-				&& let Some(found) = agents.iter().find(|a| a.id == wanted && ready(a))
-			{
-				return Some(found.clone());
+			if !wanted.is_empty() {
+				return agents
+					.into_iter()
+					.find(|a| a.id == wanted && ready(a))
+					.map(Some)
+					.ok_or_else(|| {
+						AiError::Config(format!("ACP agent `{wanted}` is not installed or ready"))
+					});
 			}
-			agents.into_iter().find(ready)
+			Ok(agents.into_iter().find(ready))
 		};
 
 		match self.provider {
-			Provider::OpenAiCompat => resolve_openai(),
-			Provider::Anthropic => match anthropic_key {
-				Some(key) => resolve_anthropic(key),
-				None => ResolvedBackend::Legacy,
-			},
-			Provider::Acp => detect_acp().map_or(ResolvedBackend::Legacy, ResolvedBackend::Acp),
-			Provider::Legacy => ResolvedBackend::Legacy,
+			Provider::OpenAiCompat => Ok(resolve_openai()),
+			Provider::Anthropic => anthropic_key.map(resolve_anthropic).ok_or_else(|| {
+				AiError::Config(String::from(
+					"Anthropic provider selected, but no API key was found (set ANTHROPIC_API_KEY or \
+					 ai.api_key_env)",
+				))
+			}),
+			Provider::Acp => detect_acp()?.map(ResolvedBackend::Acp).ok_or_else(|| {
+				AiError::Config(String::from("ACP provider selected, but no ready ACP agent was found"))
+			}),
+			Provider::Legacy => Ok(ResolvedBackend::Legacy),
 			Provider::Auto => {
 				if !base_url.is_empty() {
-					return resolve_openai();
+					return Ok(resolve_openai());
+				}
+				if let Some(key) = explicit_key.clone() {
+					let env_hint = self.api_key_env.to_ascii_uppercase();
+					if env_hint.contains("ANTHROPIC") || key.starts_with("sk-ant-") {
+						return Ok(resolve_anthropic(key));
+					}
+					return Ok(resolve_openai());
 				}
 				if let Some(key) = non_empty(env("ANTHROPIC_API_KEY")) {
-					return resolve_anthropic(key);
+					return Ok(resolve_anthropic(key));
 				}
 				if non_empty(env("OPENAI_API_KEY")).is_some() {
-					return resolve_openai();
+					return Ok(resolve_openai());
 				}
-				if let Some(agent) = detect_acp() {
-					return ResolvedBackend::Acp(agent);
+				if let Some(agent) = detect_acp()? {
+					return Ok(ResolvedBackend::Acp(agent));
 				}
-				ResolvedBackend::Legacy
+				Ok(ResolvedBackend::Legacy)
 			},
 		}
 	}
@@ -281,7 +309,7 @@ mod tests {
 		};
 		assert!(matches!(
 			cfg.resolve(&none, OsStr::new(""), None),
-			ResolvedBackend::OpenAiCompat { url, model, .. }
+			Ok(ResolvedBackend::OpenAiCompat { url, model, .. })
 				if url == "http://127.0.0.1:11434/v1/chat/completions" && model == "qwen2.5-coder"
 		));
 
@@ -289,11 +317,32 @@ mod tests {
 		let cfg = AiConfig { fast: true, ..AiConfig::default() };
 		assert!(matches!(
 			cfg.resolve(&with_anthropic, OsStr::new(""), None),
-			ResolvedBackend::Anthropic { model, .. } if model == DEFAULT_ANTHROPIC_FAST_MODEL
+			Ok(ResolvedBackend::Anthropic { model, .. }) if model == DEFAULT_ANTHROPIC_FAST_MODEL
+		));
+
+		// Custom api_key_env is honored in Auto mode even without base_url.
+		let with_custom_env = |k: &str| (k == "MY_LLM_KEY").then(|| String::from("sk-custom"));
+		let cfg = AiConfig { api_key_env: String::from("MY_LLM_KEY"), ..AiConfig::default() };
+		assert!(matches!(
+			cfg.resolve(&with_custom_env, OsStr::new(""), None),
+			Ok(ResolvedBackend::OpenAiCompat { api_key: Some(k), .. }) if k == "sk-custom"
 		));
 
 		let cfg = AiConfig::default();
-		assert!(matches!(cfg.resolve(&none, OsStr::new(""), None), ResolvedBackend::Legacy));
+		assert!(matches!(cfg.resolve(&none, OsStr::new(""), None), Ok(ResolvedBackend::Legacy)));
+	}
+
+	#[test]
+	fn explicit_provider_and_missing_acp_agent_return_config_error() {
+		let none = |_: &str| None;
+		let anth = AiConfig { provider: Provider::Anthropic, ..AiConfig::default() };
+		assert!(matches!(anth.resolve(&none, OsStr::new(""), None), Err(AiError::Config(_))));
+
+		let acp = AiConfig { provider: Provider::Acp, ..AiConfig::default() };
+		assert!(matches!(acp.resolve(&none, OsStr::new(""), None), Err(AiError::Config(_))));
+
+		let missing = AiConfig { acp_agent: String::from("nonexistent"), ..AiConfig::default() };
+		assert!(matches!(missing.resolve(&none, OsStr::new(""), None), Err(AiError::Config(_))));
 	}
 
 	#[cfg(unix)]
@@ -314,7 +363,10 @@ mod tests {
 
 		// Only claude + node exist (no installed npm adapter) -> Legacy.
 		let cfg = AiConfig::default();
-		assert!(matches!(cfg.resolve(&none, bin.as_os_str(), Some(&dirs)), ResolvedBackend::Legacy));
+		assert!(matches!(
+			cfg.resolve(&none, bin.as_os_str(), Some(&dirs)),
+			Ok(ResolvedBackend::Legacy)
+		));
 
 		// With an executable custom command agent alongside -> skips claude,
 		// picks custom.
@@ -332,7 +384,7 @@ mod tests {
 		};
 		assert!(matches!(
 			cfg.resolve(&none, bin.as_os_str(), Some(&dirs)),
-			ResolvedBackend::Acp(agent) if agent.id == "my-acp"
+			Ok(ResolvedBackend::Acp(agent)) if agent.id == "my-acp"
 		));
 	}
 }

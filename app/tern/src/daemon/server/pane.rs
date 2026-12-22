@@ -256,6 +256,7 @@ impl Pane {
 				title: h.meta.title.clone(),
 				followed: false,
 				omp_session_file: h.meta.omp_session_file.clone(),
+				acp_session: h.meta.acp_session.clone(),
 				quiet_ms: u64::try_from(self.wrote_at.elapsed().as_millis()).unwrap_or(u64::MAX),
 				working: false,
 				hibernated,
@@ -280,6 +281,10 @@ impl Pane {
 			followed: self.tmux.dir.is_some(),
 			omp_session_file: match &self.handles.handle {
 				Some(Handle::Omp(file)) => Some(file.clone()),
+				_ => None,
+			},
+			acp_session: match &self.handles.handle {
+				Some(Handle::Acp(session)) => Some(session.clone()),
 				_ => None,
 			},
 			quiet_ms: u64::try_from(self.wrote_at.elapsed().as_millis()).unwrap_or(u64::MAX),

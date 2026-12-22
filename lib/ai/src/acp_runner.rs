@@ -136,16 +136,21 @@ fn wait_answer(
 	}
 }
 
+/// Default MCP server name exposed to ACP agents.
+const BRIDGE_NAME: &str = "host-tools";
+
 /// Persistent multi-turn ACP session optionally attached to an MCP host-tool
 /// bridge.
 pub struct AcpSession {
-	client:     Client,
-	wakes:      flume::Receiver<()>,
-	session_id: acp::SessionId,
-	cwd:        PathBuf,
-	agent_name: String,
-	mcp:        Option<acp::McpServer>,
-	policy:     PermissionPolicy,
+	client:               Client,
+	wakes:                flume::Receiver<()>,
+	session_id:           acp::SessionId,
+	cwd:                  PathBuf,
+	agent_name:           String,
+	mcp:                  Option<acp::McpServer>,
+	bridge_name:          Option<String>,
+	allowed_bridge_tools: Vec<String>,
+	policy:               PermissionPolicy,
 }
 
 impl AcpSession {
@@ -160,11 +165,27 @@ impl AcpSession {
 		policy: PermissionPolicy,
 		timeout: Duration,
 	) -> Result<Self, AiError> {
+		Self::start_or_resume(agent, dirs, path, cwd, bridge, bridge_exe, policy, None, timeout)
+	}
+
+	/// Starts `agent` and resumes `resume_session` when supported, otherwise
+	/// creates a fresh session.
+	pub fn start_or_resume(
+		agent: &Agent,
+		dirs: &Dirs,
+		path: &OsStr,
+		cwd: PathBuf,
+		bridge: Option<&mcp_bridge::Server>,
+		bridge_exe: Option<&Path>,
+		policy: PermissionPolicy,
+		resume_session: Option<&str>,
+		timeout: Duration,
+	) -> Result<Self, AiError> {
 		let spec = launch::spec(agent, dirs, path).map_err(|e| AiError::Acp(e.to_string()))?;
 		let (woke, wakes) = flume::unbounded();
 		let mut client = Client::spawn(spec.command(&cwd), cwd.clone(), Wake::Channel(woke))
 			.map_err(|e| AiError::Acp(e.to_string()))?;
-		if matches!(policy, PermissionPolicy::DenyAll) {
+		if matches!(policy, PermissionPolicy::DenyAll | PermissionPolicy::BridgeOnly) {
 			client.set_host_tools(HostTools::Refused);
 		}
 		let deadline = Instant::now() + timeout;
@@ -177,9 +198,39 @@ impl AcpSession {
 			.pointer("/agentCapabilities/mcpCapabilities/http")
 			.and_then(serde_json::Value::as_bool)
 			.unwrap_or(false);
-		let mcp = bridge.and_then(|server| server.acp_spec("host-tools", bridge_exe, supports_http));
-		let session_id = create_session(&mut client, &wakes, &cwd, mcp.as_ref(), deadline)?;
-		Ok(Self { client, wakes, session_id, cwd, agent_name: agent.name.clone(), mcp, policy })
+		let supports_load = init_val
+			.pointer("/agentCapabilities/loadSession")
+			.and_then(serde_json::Value::as_bool)
+			.unwrap_or(false);
+		let mcp = bridge.and_then(|server| server.acp_spec(BRIDGE_NAME, bridge_exe, supports_http));
+		let bridge_name = mcp.as_ref().map(|_| String::from(BRIDGE_NAME));
+		let allowed_bridge_tools = bridge
+			.map(|server| server.tool_names().to_vec())
+			.unwrap_or_default();
+		let resumed = resume_session
+			.filter(|id| !id.trim().is_empty() && supports_load)
+			.and_then(|id| load_session(&mut client, &wakes, id, &cwd, mcp.as_ref(), deadline).ok());
+		let session_id = match resumed {
+			Some(id) => id,
+			None => create_session(&mut client, &wakes, &cwd, mcp.as_ref(), deadline)?,
+		};
+		Ok(Self {
+			client,
+			wakes,
+			session_id,
+			cwd,
+			agent_name: agent.name.clone(),
+			mcp,
+			bridge_name,
+			allowed_bridge_tools,
+			policy,
+		})
+	}
+
+	/// Current ACP session identifier.
+	#[must_use]
+	pub fn session_id(&self) -> &str {
+		&self.session_id.0
 	}
 
 	/// Creates a fresh ACP session on the same running agent process.
@@ -230,7 +281,12 @@ impl AcpSession {
 						};
 					},
 					Event::Permission { id, request } => {
-						let resp = decide_permission(self.policy, &request);
+						let resp = decide_permission(
+							self.policy,
+							self.bridge_name.as_deref(),
+							&self.allowed_bridge_tools,
+							&request,
+						);
 						self
 							.client
 							.respond(id, Ok(serde_json::to_value(resp).unwrap_or(json!({}))));
@@ -324,19 +380,33 @@ fn create_session(
 	Ok(resp.session_id)
 }
 
+fn load_session(
+	client: &mut Client,
+	wakes: &flume::Receiver<()>,
+	session_id: &str,
+	cwd: &Path,
+	mcp: Option<&acp::McpServer>,
+	deadline: Instant,
+) -> Result<acp::SessionId, AiError> {
+	let servers = mcp.cloned().into_iter().collect();
+	let req =
+		acp::LoadSessionRequest::new(acp::SessionId::from(session_id.to_owned()), cwd.to_path_buf())
+			.mcp_servers(servers);
+	let load_id = client.request(acp::AGENT_METHOD_NAMES.session_load, &req);
+	let _ = wait_answer(client, wakes, load_id, deadline, &mut |_| {})?;
+	Ok(acp::SessionId::from(session_id.to_owned()))
+}
+
 fn decide_permission(
 	policy: PermissionPolicy,
+	bridge_name: Option<&str>,
+	allowed_tools: &[String],
 	request: &acp::RequestPermissionRequest,
 ) -> acp::RequestPermissionResponse {
 	let allow = match policy {
 		PermissionPolicy::DenyAll => false,
 		PermissionPolicy::AllowAll => true,
-		PermissionPolicy::BridgeOnly => request
-			.tool_call
-			.fields
-			.title
-			.as_deref()
-			.is_some_and(|t| t.contains("host-tools") || t.contains("drive") || t.contains("docs")),
+		PermissionPolicy::BridgeOnly => is_exact_bridge_tool(bridge_name, allowed_tools, request),
 	};
 	if allow
 		&& let Some(option) = request.options.iter().find(|o| {
@@ -350,4 +420,158 @@ fn decide_permission(
 		));
 	}
 	acp::RequestPermissionResponse::new(acp::RequestPermissionOutcome::Cancelled)
+}
+
+fn is_exact_bridge_tool(
+	bridge_name: Option<&str>,
+	allowed_tools: &[String],
+	request: &acp::RequestPermissionRequest,
+) -> bool {
+	let Some(server) = bridge_name.filter(|s| !s.is_empty()) else {
+		return false;
+	};
+	if allowed_tools.is_empty() {
+		return false;
+	}
+	let fields = &request.tool_call.fields;
+	// Never approve filesystem, command execution, fetch, or search tool kinds.
+	if matches!(
+		fields.kind,
+		Some(
+			acp::ToolKind::Execute
+				| acp::ToolKind::Edit
+				| acp::ToolKind::Delete
+				| acp::ToolKind::Move
+				| acp::ToolKind::Fetch
+				| acp::ToolKind::Read
+				| acp::ToolKind::Search
+		)
+	) {
+		return false;
+	}
+	if fields
+		.locations
+		.as_ref()
+		.is_some_and(|locs| !locs.is_empty())
+	{
+		return false;
+	}
+	let matches_tool = |candidate: &str| {
+		let candidate = candidate.trim();
+		allowed_tools.iter().any(|tool| {
+			candidate == tool
+				|| candidate == format!("{server}/{tool}")
+				|| candidate == format!("{server}:{tool}")
+				|| candidate == format!("{server}.{tool}")
+				|| candidate == format!("mcp__{server}__{tool}")
+		})
+	};
+	if let Some(meta) = request.tool_call.meta.as_ref().or(request.meta.as_ref()) {
+		let meta_server = meta
+			.get("server")
+			.or_else(|| meta.get("mcpServer"))
+			.and_then(serde_json::Value::as_str);
+		let meta_tool = meta
+			.get("tool")
+			.or_else(|| meta.get("toolName"))
+			.and_then(serde_json::Value::as_str);
+		if let (Some(ms), Some(mt)) = (meta_server, meta_tool) {
+			return ms == server && allowed_tools.iter().any(|t| t == mt);
+		}
+	}
+	if let Some(name) = fields.name.as_deref() {
+		return matches_tool(name);
+	}
+	fields.title.as_deref().is_some_and(matches_tool)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn perm_request(
+		title: Option<&str>,
+		name: Option<&str>,
+		kind: Option<acp::ToolKind>,
+		locations: Option<Vec<acp::ToolCallLocation>>,
+	) -> acp::RequestPermissionRequest {
+		let mut fields = acp::ToolCallUpdateFields::new();
+		fields.title = title.map(str::to_owned);
+		fields.name = name.map(str::to_owned);
+		fields.kind = kind;
+		fields.locations = locations;
+		let update = acp::ToolCallUpdate::new("tc-1", fields);
+		acp::RequestPermissionRequest::new("s-1", update, vec![acp::PermissionOption::new(
+			"allow",
+			"Allow",
+			acp::PermissionOptionKind::AllowOnce,
+		)])
+	}
+
+	fn is_allowed(resp: &acp::RequestPermissionResponse) -> bool {
+		matches!(resp.outcome, acp::RequestPermissionOutcome::Selected(_))
+	}
+
+	#[test]
+	fn bridge_only_requires_exact_tool_identity_and_denies_dangerous_kinds() {
+		let allowed = vec![String::from("drive"), String::from("docs")];
+		for good in ["drive", "docs", "mcp__host-tools__drive", "host-tools/docs", "host-tools:docs"]
+		{
+			let req = perm_request(Some(good), None, None, None);
+			assert!(
+				is_allowed(&decide_permission(
+					PermissionPolicy::BridgeOnly,
+					Some("host-tools"),
+					&allowed,
+					&req
+				)),
+				"expected {good:?} to be allowed"
+			);
+		}
+		for bad in [
+			"rm -rf docs",
+			"Edit docs/guide.md",
+			"drive /tmp",
+			"host-tools/other",
+			"other/docs",
+			"mcp__evil__drive",
+		] {
+			let req = perm_request(Some(bad), None, None, None);
+			assert!(
+				!is_allowed(&decide_permission(
+					PermissionPolicy::BridgeOnly,
+					Some("host-tools"),
+					&allowed,
+					&req
+				)),
+				"expected {bad:?} to be denied"
+			);
+		}
+		let exec = perm_request(Some("docs"), None, Some(acp::ToolKind::Execute), None);
+		assert!(!is_allowed(&decide_permission(
+			PermissionPolicy::BridgeOnly,
+			Some("host-tools"),
+			&allowed,
+			&exec
+		)));
+		let with_loc = perm_request(
+			Some("docs"),
+			None,
+			None,
+			Some(vec![acp::ToolCallLocation::new("/etc/passwd")]),
+		);
+		assert!(!is_allowed(&decide_permission(
+			PermissionPolicy::BridgeOnly,
+			Some("host-tools"),
+			&allowed,
+			&with_loc
+		)));
+		let spoofed_name = perm_request(Some("docs"), Some("shell_exec"), None, None);
+		assert!(!is_allowed(&decide_permission(
+			PermissionPolicy::BridgeOnly,
+			Some("host-tools"),
+			&allowed,
+			&spoofed_name
+		)));
+	}
 }

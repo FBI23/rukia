@@ -10,11 +10,11 @@ use std::{
 	time::Duration,
 };
 
-use parking_lot::Mutex;
 use serde_json::{Value, json};
 use stencil_ai::{
-	AiConfig, ChatMessage, ResolvedBackend, ToolDef, ToolResult, TurnEvent,
+	AiConfig, ChatMessage, ResolvedBackend, ToolResult, TurnEvent,
 	acp_runner::{AcpSession, PermissionPolicy},
+	host_rpc::{PendingHostCalls, spawn_input_router, to_tool_def},
 	mcp_bridge,
 };
 use stencil_thread::{Builder, Qos};
@@ -26,9 +26,6 @@ use crate::{
 
 /// Default request timeout for one `?` Ask turn.
 const TIMEOUT: Duration = Duration::from_secs(120);
-
-/// Pending host tool call waiting on a response frame.
-type PendingCall = Arc<Mutex<Option<(String, flume::Sender<ToolResult>)>>>;
 
 /// Active backend driving an Ask exchange.
 pub(crate) enum Backend {
@@ -52,16 +49,17 @@ impl Backend {
 		let path = std::env::var_os("PATH").unwrap_or_default();
 		let dirs = stencil_acp::Dirs::current();
 		match ai.resolve(&env, &path, dirs.as_ref()) {
-			backend @ (ResolvedBackend::OpenAiCompat { .. } | ResolvedBackend::Anthropic { .. }) => {
-				Ok(Self::spawn_direct(backend, system, cwd, wake))
-			},
-			ResolvedBackend::Acp(agent) => {
+			Ok(
+				backend @ (ResolvedBackend::OpenAiCompat { .. } | ResolvedBackend::Anthropic { .. }),
+			) => Ok(Self::spawn_direct(backend, system, cwd, wake)),
+			Ok(ResolvedBackend::Acp(agent)) => {
 				let Some(dirs) = dirs else {
 					return Err(String::from("no state directory available for ACP agent"));
 				};
 				Ok(Self::spawn_acp(agent, dirs, path, ai.bridge_exe, system, cwd, wake))
 			},
-			ResolvedBackend::Legacy => omp_start().map(Self::Omp),
+			Ok(ResolvedBackend::Legacy) => omp_start().map(Self::Omp),
+			Err(err) => Err(err.to_string()),
 		}
 	}
 
@@ -92,14 +90,23 @@ impl Backend {
 		let (said_tx, said_rx) = flume::unbounded();
 		let (in_tx, in_rx) = flume::unbounded::<Value>();
 		let cancel = Arc::new(AtomicBool::new(false));
+		let shutdown = Arc::new(AtomicBool::new(false));
+		let pending = PendingHostCalls::default();
+		let cmd_rx = spawn_input_router(
+			"ask-http-in",
+			in_rx,
+			pending.clone(),
+			Arc::clone(&cancel),
+			Arc::clone(&shutdown),
+		);
 		let thread_cancel = Arc::clone(&cancel);
+		let thread_shutdown = Arc::clone(&shutdown);
 		let _ = Builder::new("ask-http", Qos::User).spawn(move || {
 			let emit = |frame: Value| {
 				let _ = said_tx.send(Said::Frame(frame));
 				wake();
 			};
-			let prompt = wait_prompt(&in_rx);
-			let Some(prompt) = prompt else {
+			let Some(prompt) = wait_prompt(&cmd_rx) else {
 				return;
 			};
 			let mut tools = stencil_ai::tools::read_only_defs();
@@ -116,7 +123,9 @@ impl Backend {
 				&thread_cancel,
 				&mut |ev| emit_turn_event(ev, &emit),
 				&mut |id, name, args| {
-					if let Some(res) = stencil_ai::tools::run(&cwd, name, &args, false) {
+					if let Some(res) =
+						stencil_ai::tools::run(&cwd, name, &args, false, TIMEOUT, &thread_cancel)
+					{
 						return res;
 					}
 					if name == docs::NAME {
@@ -132,13 +141,20 @@ impl Backend {
 						} else {
 							id.to_owned()
 						};
+						let rx = pending.register(call_id.clone());
 						emit(json!({
 							"type": "host_tool_call",
 							"id": call_id,
 							"toolName": drive::NAME,
 							"arguments": args,
 						}));
-						return wait_tool_result(&in_rx, &call_id, &thread_cancel);
+						return pending.wait(
+							&call_id,
+							&rx,
+							&thread_cancel,
+							&thread_shutdown,
+							Duration::from_millis(100),
+						);
 					}
 					ToolResult::err(format!("unknown tool: {name}"))
 				},
@@ -173,7 +189,17 @@ impl Backend {
 		let (said_tx, said_rx) = flume::unbounded();
 		let (in_tx, in_rx) = flume::unbounded::<Value>();
 		let cancel = Arc::new(AtomicBool::new(false));
+		let shutdown = Arc::new(AtomicBool::new(false));
+		let pending = PendingHostCalls::default();
+		let cmd_rx = spawn_input_router(
+			"ask-acp-in",
+			in_rx,
+			pending.clone(),
+			Arc::clone(&cancel),
+			Arc::clone(&shutdown),
+		);
 		let thread_cancel = Arc::clone(&cancel);
+		let thread_shutdown = Arc::clone(&shutdown);
 		let wake = Arc::new(wake);
 		let _ = Builder::new("ask-acp", Qos::User).spawn(move || {
 			let emit_tx = said_tx.clone();
@@ -182,34 +208,15 @@ impl Backend {
 				let _ = emit_tx.send(Said::Frame(frame));
 				emit_wake();
 			});
-			let Some(prompt) = wait_prompt(&in_rx) else {
+			let Some(prompt) = wait_prompt(&cmd_rx) else {
 				return;
 			};
-			let pending: PendingCall = Arc::default();
-			let router_pending = Arc::clone(&pending);
-			let router_rx = in_rx.clone();
-			let router_cancel = Arc::clone(&thread_cancel);
-			let _ = Builder::new("ask-acp-in", Qos::Utility).spawn(move || {
-				while let Ok(frame) = router_rx.recv() {
-					if router_cancel.load(Ordering::Relaxed) {
-						break;
-					}
-					if frame.get("type").and_then(Value::as_str) == Some("host_tool_result") {
-						let target_id = frame.get("id").and_then(Value::as_str).unwrap_or("");
-						let res = parse_tool_result(&frame);
-						if let Some((id, tx)) = router_pending.lock().take()
-							&& (id == target_id || target_id.is_empty())
-						{
-							let _ = tx.send(res);
-						}
-					}
-				}
-			});
 			let bridge_tools =
 				vec![to_tool_def(&docs::definition()), to_tool_def(&drive::definition())];
 			let handler_emit = Arc::clone(&emit);
-			let handler_pending = Arc::clone(&pending);
+			let handler_pending = pending.clone();
 			let handler_cancel = Arc::clone(&thread_cancel);
+			let handler_shutdown = Arc::clone(&thread_shutdown);
 			let seq = Arc::new(std::sync::atomic::AtomicU64::new(1));
 			let bridge = mcp_bridge::Server::start(
 				bridge_tools,
@@ -222,26 +229,20 @@ impl Backend {
 					}
 					if name == drive::NAME {
 						let id = format!("drive-{}", seq.fetch_add(1, Ordering::Relaxed));
-						let (tx, rx) = flume::bounded(1);
-						*handler_pending.lock() = Some((id.clone(), tx));
+						let rx = handler_pending.register(id.clone());
 						handler_emit(json!({
 							"type": "host_tool_call",
 							"id": id,
 							"toolName": drive::NAME,
 							"arguments": args,
 						}));
-						loop {
-							if handler_cancel.load(Ordering::Relaxed) {
-								return ToolResult::err("cancelled");
-							}
-							match rx.recv_timeout(Duration::from_millis(200)) {
-								Ok(res) => return res,
-								Err(flume::RecvTimeoutError::Timeout) => {},
-								Err(flume::RecvTimeoutError::Disconnected) => {
-									return ToolResult::err("cancelled");
-								},
-							}
-						}
+						return handler_pending.wait(
+							&id,
+							&rx,
+							&handler_cancel,
+							&handler_shutdown,
+							Duration::from_millis(100),
+						);
 					}
 					ToolResult::err(format!("unknown tool: {name}"))
 				}),
@@ -315,62 +316,6 @@ fn wait_prompt(rx: &flume::Receiver<Value>) -> Option<String> {
 		}
 	}
 	None
-}
-
-fn wait_tool_result(rx: &flume::Receiver<Value>, call_id: &str, cancel: &AtomicBool) -> ToolResult {
-	loop {
-		if cancel.load(Ordering::Relaxed) {
-			return ToolResult::err("cancelled");
-		}
-		match rx.recv_timeout(Duration::from_millis(200)) {
-			Ok(frame) if frame.get("type").and_then(Value::as_str) == Some("host_tool_result") => {
-				let id = frame.get("id").and_then(Value::as_str).unwrap_or("");
-				if id == call_id || id.is_empty() {
-					return parse_tool_result(&frame);
-				}
-			},
-			Ok(_) => {},
-			Err(flume::RecvTimeoutError::Timeout) => {},
-			Err(flume::RecvTimeoutError::Disconnected) => return ToolResult::err("cancelled"),
-		}
-	}
-}
-
-fn parse_tool_result(frame: &Value) -> ToolResult {
-	let is_error = frame
-		.get("isError")
-		.and_then(Value::as_bool)
-		.unwrap_or(false);
-	let text = frame
-		.pointer("/result/content")
-		.and_then(Value::as_array)
-		.map_or_else(String::new, |items| {
-			items
-				.iter()
-				.filter_map(|item| item.get("text").and_then(Value::as_str))
-				.collect::<Vec<_>>()
-				.join("\n")
-		});
-	ToolResult { content: text, is_error }
-}
-
-fn to_tool_def(raw: &Value) -> ToolDef {
-	ToolDef {
-		name:        raw
-			.get("name")
-			.and_then(Value::as_str)
-			.unwrap_or_default()
-			.to_owned(),
-		description: raw
-			.get("description")
-			.and_then(Value::as_str)
-			.unwrap_or_default()
-			.to_owned(),
-		parameters:  raw
-			.get("parameters")
-			.cloned()
-			.unwrap_or_else(|| json!({ "type": "object" })),
-	}
 }
 
 fn emit_turn_event(ev: TurnEvent, emit: &dyn Fn(Value)) {

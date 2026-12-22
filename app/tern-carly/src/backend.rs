@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use stencil_ai::{
 	AiConfig, ChatMessage, ResolvedBackend, ToolDef, ToolResult, TurnEvent,
 	acp_runner::{AcpSession, PermissionPolicy},
+	host_rpc::{PendingHostCalls, spawn_input_router, to_tool_def},
 	mcp_bridge,
 };
 use stencil_thread::{Builder, Qos, Wake};
@@ -37,9 +38,10 @@ pub enum CarlyProcess {
 
 /// Opaque handle to a Direct HTTP or ACP worker thread.
 pub struct WorkerHandle {
-	in_tx:  flume::Sender<Value>,
-	inbox:  Arc<Mutex<Inbox>>,
-	cancel: Arc<AtomicBool>,
+	in_tx:       flume::Sender<Value>,
+	inbox:       Arc<Mutex<Inbox>>,
+	turn_cancel: Arc<AtomicBool>,
+	shutdown:    Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -48,12 +50,9 @@ struct Inbox {
 	ended:  Option<String>,
 }
 
-/// Pending host tool call waiting on a response frame.
-type PendingCall = Arc<Mutex<Option<(String, flume::Sender<ToolResult>)>>>;
-
 impl CarlyProcess {
 	/// Starts the appropriate backend for `ai` (falling back to `launcher`
-	/// when [`ResolvedBackend::Legacy`] resolves).
+	/// only when [`ResolvedBackend::Legacy`] resolves).
 	pub fn start(
 		ai: AiConfig,
 		launcher: Launcher,
@@ -68,27 +67,43 @@ impl CarlyProcess {
 		let path = std::env::var_os("PATH").unwrap_or_default();
 		let dirs = stencil_acp::Dirs::current();
 		match ai.resolve(&env, &path, dirs.as_ref()) {
-			backend @ (ResolvedBackend::OpenAiCompat { .. } | ResolvedBackend::Anthropic { .. }) => {
-				Self::spawn_direct(backend, cwd, system_prompt, state_dir, resume, wake)
-			},
-			ResolvedBackend::Acp(agent) => {
+			Ok(
+				backend @ (ResolvedBackend::OpenAiCompat { .. } | ResolvedBackend::Anthropic { .. }),
+			) => Self::spawn_direct(backend, cwd, system_prompt, state_dir, resume, wake),
+			Ok(ResolvedBackend::Acp(agent)) => {
 				let Some(dirs) = dirs else {
-					let inbox = Arc::new(Mutex::new(Inbox {
-						frames: VecDeque::new(),
-						ended:  Some(String::from("no state directory available for ACP agent")),
-					}));
-					let (in_tx, _) = flume::unbounded();
-					wake.wake();
-					return Self::Worker(WorkerHandle {
-						in_tx,
-						inbox,
-						cancel: Arc::new(AtomicBool::new(true)),
-					});
+					return Self::failed(
+						String::from("no state directory available for ACP agent"),
+						wake,
+					);
 				};
-				Self::spawn_acp(agent, dirs, path, ai.bridge_exe, cwd, system_prompt, state_dir, wake)
+				Self::spawn_acp(
+					agent,
+					dirs,
+					path,
+					ai.bridge_exe,
+					cwd,
+					system_prompt,
+					state_dir,
+					resume,
+					wake,
+				)
 			},
-			ResolvedBackend::Legacy => Self::Omp(Process::start(launcher, args, cwd, wake)),
+			Ok(ResolvedBackend::Legacy) => Self::Omp(Process::start(launcher, args, cwd, wake)),
+			Err(err) => Self::failed(err.to_string(), wake),
 		}
+	}
+
+	fn failed(reason: String, wake: Wake) -> Self {
+		let inbox = Arc::new(Mutex::new(Inbox { frames: VecDeque::new(), ended: Some(reason) }));
+		let (in_tx, _) = flume::unbounded();
+		wake.wake();
+		Self::Worker(WorkerHandle {
+			in_tx,
+			inbox,
+			turn_cancel: Arc::new(AtomicBool::new(true)),
+			shutdown: Arc::new(AtomicBool::new(true)),
+		})
 	}
 
 	/// Sends one control/input frame to the backend.
@@ -128,9 +143,19 @@ impl CarlyProcess {
 	) -> Self {
 		let (in_tx, in_rx) = flume::unbounded::<Value>();
 		let inbox = Arc::new(Mutex::new(Inbox::default()));
-		let cancel = Arc::new(AtomicBool::new(false));
+		let turn_cancel = Arc::new(AtomicBool::new(false));
+		let shutdown = Arc::new(AtomicBool::new(false));
+		let pending = PendingHostCalls::default();
+		let cmd_rx = spawn_input_router(
+			"carly-http-in",
+			in_rx,
+			pending.clone(),
+			Arc::clone(&turn_cancel),
+			Arc::clone(&shutdown),
+		);
 		let t_inbox = Arc::clone(&inbox);
-		let t_cancel = Arc::clone(&cancel);
+		let t_cancel = Arc::clone(&turn_cancel);
+		let t_shutdown = Arc::clone(&shutdown);
 		let _ = Builder::new("carly-http", Qos::User).spawn(move || {
 			let push = |frame: Value| {
 				t_inbox.lock().frames.push_back(frame);
@@ -146,7 +171,10 @@ impl CarlyProcess {
 			let mut msg_seq = 0u64;
 			push(json!({ "type": "ready" }));
 
-			while let Ok(frame) = in_rx.recv() {
+			while let Ok(frame) = cmd_rx.recv() {
+				if t_shutdown.load(Ordering::Relaxed) {
+					break;
+				}
 				let kind = frame.get("type").and_then(Value::as_str).unwrap_or("");
 				let id = frame.get("id").and_then(Value::as_str).unwrap_or("");
 				match kind {
@@ -192,6 +220,14 @@ impl CarlyProcess {
 					},
 					"live_stop" | "dictation_stop" | "abort" => {},
 					"prompt" => {
+						if t_shutdown.load(Ordering::Relaxed) {
+							break;
+						}
+						t_cancel.store(false, Ordering::Relaxed);
+						if t_shutdown.load(Ordering::Relaxed) {
+							t_cancel.store(true, Ordering::Relaxed);
+							break;
+						}
 						let text = frame
 							.get("message")
 							.and_then(Value::as_str)
@@ -204,7 +240,6 @@ impl CarlyProcess {
 							"success": true,
 							"data": { "agentInvoked": true },
 						}));
-						t_cancel.store(false, Ordering::Relaxed);
 						msg_seq += 1;
 						let msg_id = format!("m{msg_seq}");
 						history.push(ChatMessage::User(text));
@@ -222,6 +257,7 @@ impl CarlyProcess {
 							&mut |ev| emit_carly_event(ev, &msg_id, &push),
 							&mut |call_id, name, args| {
 								if host_names.iter().any(|h| h == name) {
+									let rx = pending.register(call_id.to_owned());
 									push(json!({
 										"type": "host_tool_call",
 										"id": call_id,
@@ -229,12 +265,19 @@ impl CarlyProcess {
 										"toolName": name,
 										"arguments": args,
 									}));
-									return wait_host_result(&in_rx, call_id, &t_cancel);
+									return pending.wait(
+										call_id,
+										&rx,
+										&t_cancel,
+										&t_shutdown,
+										Duration::from_millis(50),
+									);
 								}
-								stencil_ai::tools::run(&cwd, name, &args, true)
+								stencil_ai::tools::run(&cwd, name, &args, true, TURN_TIMEOUT, &t_cancel)
 									.unwrap_or_else(|| ToolResult::err(format!("unknown tool: {name}")))
 							},
 						);
+						stencil_ai::http::trim_history(&mut history, stencil_ai::http::MAX_HISTORY_CHARS);
 						save_history(&history_path, &history);
 						push(json!({ "type": "agent_end", "isTerminal": true }));
 						match res {
@@ -254,7 +297,7 @@ impl CarlyProcess {
 				}
 			}
 		});
-		Self::Worker(WorkerHandle { in_tx, inbox, cancel })
+		Self::Worker(WorkerHandle { in_tx, inbox, turn_cancel, shutdown })
 	}
 
 	fn spawn_acp(
@@ -264,61 +307,56 @@ impl CarlyProcess {
 		bridge_exe: Option<PathBuf>,
 		cwd: PathBuf,
 		system_prompt: String,
-		_state_dir: PathBuf,
+		state_dir: PathBuf,
+		resume: bool,
 		wake: Wake,
 	) -> Self {
 		let (in_tx, in_rx) = flume::unbounded::<Value>();
 		let inbox = Arc::new(Mutex::new(Inbox::default()));
-		let cancel = Arc::new(AtomicBool::new(false));
+		let turn_cancel = Arc::new(AtomicBool::new(false));
+		let shutdown = Arc::new(AtomicBool::new(false));
+		let pending = PendingHostCalls::default();
+		let cmd_rx = spawn_input_router(
+			"carly-acp-in",
+			in_rx,
+			pending.clone(),
+			Arc::clone(&turn_cancel),
+			Arc::clone(&shutdown),
+		);
 		let t_inbox = Arc::clone(&inbox);
-		let t_cancel = Arc::clone(&cancel);
+		let t_cancel = Arc::clone(&turn_cancel);
+		let t_shutdown = Arc::clone(&shutdown);
 		let t_wake = wake;
 		let _ = Builder::new("carly-acp", Qos::User).spawn(move || {
 			let push = Arc::new(move |frame: Value| {
 				t_inbox.lock().frames.push_back(frame);
 				t_wake.wake();
 			});
+			let history_path = state_dir.join("carly-acp-history.json");
+			let session_path = state_dir.join("carly-acp-session.txt");
 			let mut host_tools: Vec<ToolDef> = Vec::new();
-			let mut history: Vec<ChatMessage> = Vec::new();
-			let mut session: Option<(AcpSession, mcp_bridge::Server)> = None;
-			let pending: PendingCall = Arc::default();
-			let (cmd_tx, cmd_rx) = flume::unbounded::<Value>();
-			let router_pending = Arc::clone(&pending);
-			let router_cancel = Arc::clone(&t_cancel);
-			let _ = Builder::new("carly-acp-in", Qos::Utility).spawn(move || {
-				while let Ok(frame) = in_rx.recv() {
-					match frame.get("type").and_then(Value::as_str) {
-						Some("host_tool_result") => {
-							let target_id = frame.get("id").and_then(Value::as_str).unwrap_or("");
-							let res = parse_tool_result(&frame);
-							let mut guard = router_pending.lock();
-							if let Some((expected, tx)) = guard.take() {
-								if expected == target_id || target_id.is_empty() {
-									let _ = tx.send(res);
-								} else {
-									*guard = Some((expected, tx));
-								}
-							}
-						},
-						Some("abort") => {
-							router_cancel.store(true, Ordering::Relaxed);
-							if let Some((_, tx)) = router_pending.lock().take() {
-								let _ = tx.send(ToolResult::err("cancelled"));
-							}
-						},
-						_ => {
-							if cmd_tx.send(frame).is_err() {
-								break;
-							}
-						},
-					}
-				}
-			});
+			let mut history: Vec<ChatMessage> = if resume {
+				load_history(&history_path)
+			} else {
+				Vec::new()
+			};
+			let mut saved_session = if resume {
+				fs::read_to_string(&session_path)
+					.ok()
+					.map(|s| s.trim().to_owned())
+					.filter(|s| !s.is_empty())
+			} else {
+				None
+			};
+			let mut session: Option<(AcpSession, mcp_bridge::Server, bool)> = None;
 			let mut msg_seq = 0u64;
 			let call_seq = Arc::new(std::sync::atomic::AtomicU64::new(1));
 			push(json!({ "type": "ready" }));
 
 			while let Ok(frame) = cmd_rx.recv() {
+				if t_shutdown.load(Ordering::Relaxed) {
+					break;
+				}
 				let kind = frame.get("type").and_then(Value::as_str).unwrap_or("");
 				let id = frame.get("id").and_then(Value::as_str).unwrap_or("");
 				match kind {
@@ -345,8 +383,12 @@ impl CarlyProcess {
 					},
 					"new_session" => {
 						history.clear();
-						if let Some((sess, _)) = &mut session {
+						saved_session = None;
+						let _ = fs::remove_file(&history_path);
+						let _ = fs::remove_file(&session_path);
+						if let Some((sess, ..)) = &mut session {
 							let _ = sess.new_session(TURN_TIMEOUT);
+							save_session_id(&session_path, sess.session_id());
 						}
 						push(json!({
 							"id": id,
@@ -365,6 +407,14 @@ impl CarlyProcess {
 						}));
 					},
 					"prompt" => {
+						if t_shutdown.load(Ordering::Relaxed) {
+							break;
+						}
+						t_cancel.store(false, Ordering::Relaxed);
+						if t_shutdown.load(Ordering::Relaxed) {
+							t_cancel.store(true, Ordering::Relaxed);
+							break;
+						}
 						let text = frame
 							.get("message")
 							.and_then(Value::as_str)
@@ -379,16 +429,16 @@ impl CarlyProcess {
 						}));
 						if session.is_none() {
 							let h_push = Arc::clone(&push);
-							let h_pending = Arc::clone(&pending);
+							let h_pending = pending.clone();
 							let h_cancel = Arc::clone(&t_cancel);
+							let h_shutdown = Arc::clone(&t_shutdown);
 							let h_seq = Arc::clone(&call_seq);
 							let bridge = match mcp_bridge::Server::start(
 								host_tools.clone(),
 								Arc::new(move |name, args| {
 									let n = h_seq.fetch_add(1, Ordering::Relaxed);
 									let call_id = format!("h-{n}-{name}");
-									let (tx, rx) = flume::bounded(1);
-									*h_pending.lock() = Some((call_id.clone(), tx));
+									let rx = h_pending.register(call_id.clone());
 									h_push(json!({
 										"type": "host_tool_call",
 										"id": call_id,
@@ -396,18 +446,13 @@ impl CarlyProcess {
 										"toolName": name,
 										"arguments": args,
 									}));
-									loop {
-										if h_cancel.load(Ordering::Relaxed) {
-											return ToolResult::err("cancelled");
-										}
-										match rx.recv_timeout(Duration::from_millis(100)) {
-											Ok(res) => return res,
-											Err(flume::RecvTimeoutError::Timeout) => {},
-											Err(flume::RecvTimeoutError::Disconnected) => {
-												return ToolResult::err("cancelled");
-											},
-										}
-									}
+									h_pending.wait(
+										&call_id,
+										&rx,
+										&h_cancel,
+										&h_shutdown,
+										Duration::from_millis(50),
+									)
 								}),
 							) {
 								Ok(b) => b,
@@ -421,7 +466,7 @@ impl CarlyProcess {
 									continue;
 								},
 							};
-							match AcpSession::start(
+							match AcpSession::start_or_resume(
 								&agent,
 								&dirs,
 								&path,
@@ -429,9 +474,15 @@ impl CarlyProcess {
 								Some(&bridge),
 								bridge_exe.as_deref(),
 								PermissionPolicy::AllowAll,
+								saved_session.as_deref(),
 								TURN_TIMEOUT,
 							) {
-								Ok(s) => session = Some((s, bridge)),
+								Ok(s) => {
+									let resumed = saved_session.as_deref() == Some(s.session_id());
+									saved_session = Some(s.session_id().to_owned());
+									save_session_id(&session_path, s.session_id());
+									session = Some((s, bridge, resumed));
+								},
 								Err(e) => {
 									push(json!({
 										"id": id,
@@ -443,11 +494,19 @@ impl CarlyProcess {
 								},
 							}
 						}
-						t_cancel.store(false, Ordering::Relaxed);
 						msg_seq += 1;
 						let msg_id = format!("m{msg_seq}");
-						let prompt_text = if history.is_empty() && !system_prompt.trim().is_empty() {
-							format!("{system_prompt}\n\n{text}")
+						let resumed_flag = session.as_ref().is_some_and(|(_, _, r)| *r);
+						let prompt_text = if msg_seq == 1 && !resumed_flag {
+							let mut parts = Vec::new();
+							if !system_prompt.trim().is_empty() {
+								parts.push(system_prompt.clone());
+							}
+							if !history.is_empty() {
+								parts.push(history_recap(&history));
+							}
+							parts.push(text.clone());
+							parts.join("\n\n")
 						} else {
 							text.clone()
 						};
@@ -468,6 +527,11 @@ impl CarlyProcess {
 									text:       reply,
 									tool_calls: Vec::new(),
 								});
+								stencil_ai::http::trim_history(
+									&mut history,
+									stencil_ai::http::MAX_HISTORY_CHARS,
+								);
+								save_history(&history_path, &history);
 								push(json!({ "id": id, "type": "prompt_result", "status": "ok" }));
 							},
 							Err(stencil_ai::AiError::Cancelled) => {
@@ -481,89 +545,24 @@ impl CarlyProcess {
 							})),
 						}
 					},
-					"abort" => t_cancel.store(true, Ordering::Relaxed),
+					"abort" => {},
 					_ => {},
 				}
 			}
-			if let Some((sess, _)) = session {
+			if let Some((sess, ..)) = session {
 				sess.shutdown();
 			}
 		});
-		Self::Worker(WorkerHandle { in_tx, inbox, cancel })
+		Self::Worker(WorkerHandle { in_tx, inbox, turn_cancel, shutdown })
 	}
 }
 
 impl Drop for CarlyProcess {
 	fn drop(&mut self) {
 		if let Self::Worker(w) = self {
-			w.cancel.store(true, Ordering::Relaxed);
+			w.shutdown.store(true, Ordering::Relaxed);
+			w.turn_cancel.store(true, Ordering::Relaxed);
 		}
-	}
-}
-
-fn wait_host_result(
-	in_rx: &flume::Receiver<Value>,
-	call_id: &str,
-	cancel: &AtomicBool,
-) -> ToolResult {
-	loop {
-		if cancel.load(Ordering::Relaxed) {
-			return ToolResult::err("cancelled");
-		}
-		match in_rx.recv_timeout(Duration::from_millis(100)) {
-			Ok(frame) => match frame.get("type").and_then(Value::as_str) {
-				Some("host_tool_result") => {
-					let id = frame.get("id").and_then(Value::as_str).unwrap_or("");
-					if id == call_id || id.is_empty() {
-						return parse_tool_result(&frame);
-					}
-				},
-				Some("abort") => {
-					cancel.store(true, Ordering::Relaxed);
-					return ToolResult::err("cancelled");
-				},
-				_ => {},
-			},
-			Err(flume::RecvTimeoutError::Timeout) => {},
-			Err(flume::RecvTimeoutError::Disconnected) => return ToolResult::err("cancelled"),
-		}
-	}
-}
-
-fn parse_tool_result(frame: &Value) -> ToolResult {
-	let is_error = frame
-		.get("isError")
-		.and_then(Value::as_bool)
-		.unwrap_or(false);
-	let text = frame
-		.pointer("/result/content")
-		.and_then(Value::as_array)
-		.map_or_else(String::new, |items| {
-			items
-				.iter()
-				.filter_map(|item| item.get("text").and_then(Value::as_str))
-				.collect::<Vec<_>>()
-				.join("\n")
-		});
-	ToolResult { content: text, is_error }
-}
-
-fn to_tool_def(raw: &Value) -> ToolDef {
-	ToolDef {
-		name:        raw
-			.get("name")
-			.and_then(Value::as_str)
-			.unwrap_or_default()
-			.to_owned(),
-		description: raw
-			.get("description")
-			.and_then(Value::as_str)
-			.unwrap_or_default()
-			.to_owned(),
-		parameters:  raw
-			.get("parameters")
-			.cloned()
-			.unwrap_or_else(|| json!({ "type": "object" })),
 	}
 }
 
@@ -612,6 +611,20 @@ fn history_as_rpc(history: &[ChatMessage]) -> Vec<Value> {
 		.collect()
 }
 
+fn history_recap(history: &[ChatMessage]) -> String {
+	let mut lines = vec![String::from("Earlier in this conversation:")];
+	for msg in history.iter().rev().take(20).rev() {
+		match msg {
+			ChatMessage::User(text) => lines.push(format!("User: {text}")),
+			ChatMessage::Assistant { text, .. } if !text.is_empty() => {
+				lines.push(format!("Assistant: {text}"));
+			},
+			_ => {},
+		}
+	}
+	lines.join("\n")
+}
+
 fn load_history(path: &std::path::Path) -> Vec<ChatMessage> {
 	fs::read_to_string(path)
 		.ok()
@@ -626,6 +639,13 @@ fn save_history(path: &std::path::Path, history: &[ChatMessage]) {
 	if let Ok(raw) = serde_json::to_string(history) {
 		let _ = fs::write(path, raw);
 	}
+}
+
+fn save_session_id(path: &std::path::Path, session_id: &str) {
+	if let Some(parent) = path.parent() {
+		let _ = fs::create_dir_all(parent);
+	}
+	let _ = fs::write(path, session_id);
 }
 
 #[cfg(test)]
@@ -713,15 +733,19 @@ mod tests {
 		proc.send(&json!({ "type": "prompt", "id": "p1", "message": "hello" }));
 
 		let mut saw_call = false;
+		let mut saw_mid_messages = false;
 		let mut saw_ok = false;
-		for _ in 0..50 {
-			let _ = wrx.recv_timeout(Duration::from_millis(200));
+		for _ in 0..80 {
+			let _ = wrx.recv_timeout(Duration::from_millis(100));
 			for frame in proc.take().frames {
 				match frame.get("type").and_then(Value::as_str) {
 					Some("host_tool_call") => {
 						saw_call = true;
 						assert_eq!(frame.get("toolName").and_then(Value::as_str), Some("ping_host"));
 						assert!(frame.get("arguments").is_some());
+						// Querying history during a pending host tool call must not
+						// be dropped.
+						proc.send(&json!({ "type": "get_messages", "id": "m-mid" }));
 						let cid = frame.get("id").and_then(Value::as_str).unwrap();
 						proc.send(&json!({
 							"type": "host_tool_result",
@@ -729,6 +753,9 @@ mod tests {
 							"result": { "content": [{ "type": "text", "text": "pong" }] },
 							"isError": false,
 						}));
+					},
+					Some("response") if frame.get("id").and_then(Value::as_str) == Some("m-mid") => {
+						saw_mid_messages = true;
 					},
 					Some("prompt_result")
 						if frame.get("status").and_then(Value::as_str) == Some("ok") =>
@@ -738,11 +765,11 @@ mod tests {
 					_ => {},
 				}
 			}
-			if saw_ok {
+			if saw_ok && saw_mid_messages {
 				break;
 			}
 		}
-		assert!(saw_call && saw_ok);
+		assert!(saw_call && saw_ok && saw_mid_messages);
 
 		proc.send(&json!({ "type": "get_messages", "id": "m1" }));
 		let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -781,6 +808,83 @@ mod tests {
 			let _ = wrx.recv_timeout(Duration::from_millis(50));
 		}
 		assert!(!tmp.path().join("carly-history.json").exists());
+		server.join().expect("server");
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn abort_cancels_running_http_bash_tool_turn() {
+		let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+		let addr = listener.local_addr().expect("addr");
+		let server = Builder::new("mock-carly-abort", Qos::User)
+			.spawn(move || {
+				let (mut stream, _) = listener.accept().expect("accept");
+				let mut buf = [0u8; 8 * 1024];
+				let _ = stream.read(&mut buf);
+				let body = json!({
+					"model": "mock-carly",
+					"choices": [{
+						"message": {
+							"role": "assistant",
+							"tool_calls": [{
+								"id": "b1",
+								"type": "function",
+								"function": { "name": "bash", "arguments": "{\"command\":\"sleep 10\"}" }
+							}]
+						}
+					}]
+				})
+				.to_string();
+				let resp = format!(
+					"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+					 {}\r\nConnection: close\r\n\r\n{body}",
+					body.len()
+				);
+				let _ = stream.write_all(resp.as_bytes());
+			})
+			.expect("spawn");
+
+		let tmp = tempfile::tempdir().expect("tmp");
+		let (wtx, wrx) = flume::unbounded();
+		let ai = AiConfig {
+			provider: stencil_ai::Provider::OpenAiCompat,
+			base_url: format!("http://{addr}/v1"),
+			model: String::from("mock-carly"),
+			..AiConfig::default()
+		};
+		let proc = CarlyProcess::start(
+			ai,
+			Arc::new(|| Err(String::from("omp must not run"))),
+			Vec::new(),
+			tmp.path().to_path_buf(),
+			String::from("system"),
+			tmp.path().to_path_buf(),
+			false,
+			Wake::Channel(wtx),
+		);
+		proc.send(&json!({ "type": "prompt", "id": "p1", "message": "sleep" }));
+		let mut sent_abort = false;
+		let mut aborted = false;
+		let start = std::time::Instant::now();
+		while start.elapsed() < Duration::from_secs(3) {
+			let _ = wrx.recv_timeout(Duration::from_millis(50));
+			for frame in proc.take().frames {
+				if frame.get("type").and_then(Value::as_str) == Some("tool_execution_start")
+					&& !sent_abort
+				{
+					proc.send(&json!({ "type": "abort" }));
+					sent_abort = true;
+				} else if frame.get("type").and_then(Value::as_str) == Some("prompt_result")
+					&& frame.get("status").and_then(Value::as_str) == Some("aborted")
+				{
+					aborted = true;
+				}
+			}
+			if aborted {
+				break;
+			}
+		}
+		assert!(sent_abort && aborted, "expected prompt turn to abort promptly");
 		server.join().expect("server");
 	}
 }

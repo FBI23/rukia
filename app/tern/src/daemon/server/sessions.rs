@@ -1258,13 +1258,14 @@ impl Daemon {
 							let path_env = std::env::var_os("PATH").unwrap_or_default();
 							let dirs = stencil_acp::Dirs::current();
 							let result = match ai_cfg.resolve(&env, &path_env, dirs.as_ref()) {
-								stencil_ai::ResolvedBackend::Legacy => {
+								Ok(stencil_ai::ResolvedBackend::Legacy) => {
 									omp.post(&path, &body, timeout).map_err(OmpFailure::from)
 								},
-								_ => stencil_git::gateway::dispatch_post(
+								Ok(_) => stencil_git::gateway::dispatch_post(
 									&ai_cfg, None, &cwd, &path, &body, timeout,
 								)
 								.map_err(OmpFailure::Exited),
+								Err(err) => Err(OmpFailure::Exited(err.to_string())),
 							};
 							let connected = running.end();
 							if thread_posts.answers(ticket) && connected {

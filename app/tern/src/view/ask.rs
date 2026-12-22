@@ -191,6 +191,17 @@ enum Ask {
 		/// The session file.
 		file: String,
 	},
+	/// A `tern://session?kind=acp` link resumes ACP session `(agent, session)`
+	/// in a new tab on host `host`: button 0 does.
+	#[cfg(desktop)]
+	ResumeAcp {
+		/// The host.
+		host:    HostId,
+		/// The ACP agent id.
+		agent:   String,
+		/// The ACP session id.
+		session: String,
+	},
 }
 
 /// Asks about the clipboard writes programs made under Ask
@@ -743,6 +754,28 @@ pub fn resume_session(app: &mut Tern, host: HostId, file: String, on: &str) {
 	ask(app, question, Ask::Resume { host, file });
 }
 
+/// Asks whether to resume ACP session `(agent, session)` in a new tab on host
+/// `host` (named `on`): Resume or Cancel, Cancel the default.
+#[cfg(desktop)]
+pub fn resume_acp_session(app: &mut Tern, host: HostId, agent: String, session: String, on: &str) {
+	let target = format!("{agent}:{session}");
+	let question = MessageBox {
+		kind:     MessageKind::Warning,
+		title:    Some(tr!("stage.ask.resume_acp_session").into_owned()),
+		message:  tr!(
+			"stage.ask.resume_this_acp_session_in_a_new",
+			agent = AsRef::<str>::as_ref(&agent),
+			on = AsRef::<str>::as_ref(&on),
+		),
+		detail:   Some(tr!("stage.ask.resume_link_detail", file = paste::replace_controls(&target))),
+		buttons:  vec![tr!("stage.ask.resume").into_owned(), tr!("stage.ask.cancel").into_owned()],
+		default:  1,
+		cancel:   Some(1),
+		checkbox: None,
+	};
+	ask(app, question, Ask::ResumeAcp { host, agent, session });
+}
+
 /// Asks whether to pair with the host pairing link `link` names, in an
 /// alert over the panel: Pair (⏎) or Cancel (Esc). A question still open
 /// gives way to this one.
@@ -989,6 +1022,10 @@ fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 		#[cfg(desktop)]
 		Ask::Resume { host, file } if button == 0 => {
 			super::session_link::resume_confirmed(app, host, &file);
+		},
+		#[cfg(desktop)]
+		Ask::ResumeAcp { host, agent, session } if button == 0 => {
+			super::session_link::resume_acp_confirmed(app, host, &agent, &session);
 		},
 		#[cfg(desktop)]
 		Ask::DiscardDiscovery { sandbox } => {

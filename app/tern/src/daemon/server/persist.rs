@@ -681,10 +681,26 @@ impl Daemon {
 					});
 				let relaunched = relaunch.is_some();
 				let args = relaunch.unwrap_or_else(login);
+				let extra_agents: Vec<String> = crate::settings::Settings::load()
+					.agents
+					.custom
+					.into_iter()
+					.flat_map(|a| {
+						let cli = a
+							.cli
+							.as_deref()
+							.map(str::trim)
+							.filter(|s| !s.is_empty())
+							.map(str::to_owned);
+						[Some(a.id), cli, Some(a.command)].into_iter().flatten()
+					})
+					.filter(|s| !s.trim().is_empty())
+					.collect();
 				let typed = (pane.cut_off || running)
 					.then(|| {
-						state::typed_reopen(&pane.program, &pane.args, handle, reopen, filter)
-							.or_else(|| state::typed_rerun(&pane.args, pane.command.as_deref()))
+						state::typed_reopen(&pane.program, &pane.args, handle, reopen, filter).or_else(
+							|| state::typed_rerun_with(&pane.args, pane.command.as_deref(), &extra_agents),
+						)
 					})
 					.flatten();
 				Launch {

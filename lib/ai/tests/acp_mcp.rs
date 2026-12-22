@@ -116,6 +116,32 @@ fn acp_session_calls_mcp_bridge_tool_end_to_end() {
 	assert!(events.iter().any(|e| matches!(e, TurnEvent::Done)));
 }
 
+#[test]
+fn stdio_acp_spec_passes_token_via_env_not_argv() {
+	let bridge = mcp_bridge::Server::start(Vec::new(), Arc::new(|_, _| ToolResult::ok("ok")))
+		.expect("start bridge");
+	let spec = bridge
+		.acp_spec("host-tools", Some(std::path::Path::new("/usr/bin/true")), false)
+		.expect("stdio spec");
+	match spec {
+		stencil_acp::acp::McpServer::Stdio(stdio) => {
+			assert!(
+				!stdio
+					.args
+					.iter()
+					.any(|a| a.contains("token") || a == bridge.token())
+			);
+			assert!(
+				stdio
+					.env
+					.iter()
+					.any(|v| v.name == mcp_bridge::TOKEN_ENV && v.value == bridge.token())
+			);
+		},
+		other => panic!("expected stdio spec, got {other:?}"),
+	}
+}
+
 fn run_fake_agent() {
 	let stdin = io::stdin().lock();
 	let mut stdout = io::stdout().lock();

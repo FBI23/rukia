@@ -18,7 +18,55 @@ const MAX_ROUNDS: usize = 32;
 /// Anthropic API version header value.
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Default max output tokens for Anthropic requests.
-const ANTHROPIC_MAX_TOKENS: u32 = 4096;
+const ANTHROPIC_MAX_TOKENS: u32 = 8192;
+/// Approximate character budget for persisted multi-turn history sent to APIs.
+pub const MAX_HISTORY_CHARS: usize = 240_000;
+
+/// Trims oldest complete turn groups from `history` until the estimated size
+/// fits within `max_chars`, keeping every assistant tool-call message paired
+/// with its following tool results and preferring to start on a user turn.
+pub fn trim_history(history: &mut Vec<ChatMessage>, max_chars: usize) {
+	let msg_len = |msg: &ChatMessage| -> usize {
+		match msg {
+			ChatMessage::User(t) => t.len(),
+			ChatMessage::Assistant { text, tool_calls } => {
+				text.len()
+					+ tool_calls
+						.iter()
+						.map(|c| c.name.len() + c.args.to_string().len() + 16)
+						.sum::<usize>()
+			},
+			ChatMessage::Tool { content, name, .. } => content.len() + name.len() + 16,
+		}
+	};
+	let mut total: usize = history.iter().map(msg_len).sum();
+	while total > max_chars && history.len() > 1 {
+		let mut drop_end = 1usize;
+		if matches!(history[0], ChatMessage::Assistant { .. }) {
+			while drop_end < history.len() && matches!(history[drop_end], ChatMessage::Tool { .. }) {
+				drop_end += 1;
+			}
+		} else {
+			// Prefer dropping up to the next User turn so the conversation stays
+			// valid.
+			while drop_end < history.len() && !matches!(history[drop_end], ChatMessage::User(_)) {
+				drop_end += 1;
+			}
+		}
+		if drop_end >= history.len() {
+			break;
+		}
+		let removed: usize = history.drain(..drop_end).map(|m| msg_len(&m)).sum();
+		total = total.saturating_sub(removed);
+	}
+	if let Some(first_user) = history
+		.iter()
+		.position(|m| matches!(m, ChatMessage::User(_)))
+		&& first_user > 0
+	{
+		history.drain(..first_user);
+	}
+}
 
 /// Builds a `ureq::Agent` using the managed resolver thread pool.
 #[must_use]
@@ -55,7 +103,15 @@ pub fn chat_complete(
 				.map_or_else(|| model.clone(), |m| normalize_model(m, model));
 			req_body["model"] = Value::String(chosen);
 			req_body["stream"] = Value::Bool(false);
-			post_json(url, api_key.as_deref(), None, &req_body, timeout)
+			let reply = post_json(url, api_key.as_deref(), None, &req_body, timeout)?;
+			if reply
+				.pointer("/choices/0/finish_reason")
+				.and_then(Value::as_str)
+				== Some("length")
+			{
+				return Err(AiError::Protocol(String::from("response truncated at token limit")));
+			}
+			Ok(reply)
 		},
 		ResolvedBackend::Anthropic { url, model, api_key } => {
 			let requested = body.get("model").and_then(Value::as_str).unwrap_or("");
@@ -70,6 +126,9 @@ pub fn chat_complete(
 				req_body["system"] = Value::String(system);
 			}
 			let reply = post_json(url, None, Some(api_key.as_str()), &req_body, timeout)?;
+			if reply.get("stop_reason").and_then(Value::as_str) == Some("max_tokens") {
+				return Err(AiError::Protocol(String::from("response truncated at token limit")));
+			}
 			let text =
 				reply
 					.get("content")
@@ -119,6 +178,7 @@ pub fn run_tool_loop(
 		if cancel.load(Ordering::Relaxed) {
 			return Err(AiError::Cancelled);
 		}
+		trim_history(history, MAX_HISTORY_CHARS);
 		let (answered_model, text, thinking, tool_calls) = match backend {
 			ResolvedBackend::OpenAiCompat { url, model, api_key } => {
 				let body = build_openai_tool_body(model, system, history, tools);
@@ -145,8 +205,24 @@ pub fn run_tool_loop(
 			on_event(TurnEvent::Done);
 			return Ok(final_text);
 		}
-		for call in tool_calls {
+		let mut pending = tool_calls.into_iter();
+		while let Some(call) = pending.next() {
 			if cancel.load(Ordering::Relaxed) {
+				// APIs reject assistant tool_calls without matching tool results.
+				history.push(ChatMessage::Tool {
+					id:       call.id,
+					name:     call.name,
+					content:  String::from("cancelled"),
+					is_error: true,
+				});
+				for rest in pending {
+					history.push(ChatMessage::Tool {
+						id:       rest.id,
+						name:     rest.name,
+						content:  String::from("cancelled"),
+						is_error: true,
+					});
+				}
 				return Err(AiError::Cancelled);
 			}
 			on_event(TurnEvent::ToolStart {
@@ -168,8 +244,7 @@ pub fn run_tool_loop(
 			});
 		}
 	}
-	on_event(TurnEvent::Done);
-	Ok(final_text)
+	Err(AiError::Protocol(String::from("tool loop exceeded maximum rounds")))
 }
 
 fn post_json(
@@ -390,6 +465,13 @@ fn parse_openai_tool_reply(
 		.and_then(Value::as_str)
 		.unwrap_or(fallback_model)
 		.to_owned();
+	if reply
+		.pointer("/choices/0/finish_reason")
+		.and_then(Value::as_str)
+		== Some("length")
+	{
+		return Err(AiError::Protocol(String::from("response truncated at token limit")));
+	}
 	let message = reply
 		.pointer("/choices/0/message")
 		.ok_or_else(|| AiError::Protocol(String::from("missing choices[0].message")))?;
@@ -416,7 +498,10 @@ fn parse_openai_tool_reply(
 				.unwrap_or_default()
 				.to_owned();
 			let args = match call.pointer("/function/arguments") {
-				Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(json!({})),
+				Some(Value::String(s)) if s.trim().is_empty() => json!({}),
+				Some(Value::String(s)) => serde_json::from_str(s).map_err(|e| {
+					AiError::Protocol(format!("invalid JSON arguments for tool `{name}`: {e}"))
+				})?,
 				Some(v) => v.clone(),
 				None => json!({}),
 			};
@@ -437,6 +522,9 @@ fn parse_anthropic_tool_reply(
 		.and_then(Value::as_str)
 		.unwrap_or(fallback_model)
 		.to_owned();
+	if reply.get("stop_reason").and_then(Value::as_str) == Some("max_tokens") {
+		return Err(AiError::Protocol(String::from("response truncated at token limit")));
+	}
 	let blocks = reply
 		.get("content")
 		.and_then(Value::as_array)
@@ -625,5 +713,132 @@ mod tests {
 		let seen = server.join().expect("server");
 		assert!(seen[0].contains("x-api-key: sk-ant"));
 		assert!(seen[0].contains("\"model\":\"claude-haiku-4-5\""));
+	}
+
+	#[test]
+	fn cancel_between_parallel_tool_calls_fills_all_tool_results() {
+		let reply = json!({
+			"model": "gpt-test",
+			"choices": [{
+				"message": {
+					"role": "assistant",
+					"content": null,
+					"tool_calls": [
+						{ "id": "c1", "type": "function", "function": { "name": "t1", "arguments": "{}" } },
+						{ "id": "c2", "type": "function", "function": { "name": "t2", "arguments": "{}" } }
+					]
+				}
+			}]
+		})
+		.to_string();
+		let (base, server) = spawn_mock_http(vec![reply]);
+		let backend = ResolvedBackend::OpenAiCompat {
+			url:     format!("{base}/v1/chat/completions"),
+			model:   String::from("gpt-4o-mini"),
+			api_key: None,
+		};
+		let mut history = vec![ChatMessage::User(String::from("go"))];
+		let cancel = AtomicBool::new(false);
+		let res = run_tool_loop(
+			&backend,
+			"",
+			&mut history,
+			&[],
+			Duration::from_secs(5),
+			&cancel,
+			&mut |_| {},
+			&mut |id, _, _| {
+				if id == "c1" {
+					cancel.store(true, Ordering::Relaxed);
+				}
+				ToolResult::ok("ok")
+			},
+		);
+		assert!(matches!(res, Err(AiError::Cancelled)));
+		let tool_ids: Vec<&str> = history
+			.iter()
+			.filter_map(|m| match m {
+				ChatMessage::Tool { id, .. } => Some(id.as_str()),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(tool_ids, vec!["c1", "c2"]);
+		let _ = server.join();
+	}
+
+	#[test]
+	fn rejects_truncation_invalid_tool_json_max_rounds_and_trims_turns() {
+		let trunc = json!({
+			"model": "m",
+			"choices": [{ "finish_reason": "length", "message": { "role": "assistant", "content": "cut" } }]
+		});
+		assert!(matches!(parse_openai_tool_reply(&trunc, "m"), Err(AiError::Protocol(_))));
+
+		let bad_json = json!({
+			"model": "m",
+			"choices": [{
+				"message": {
+					"role": "assistant",
+					"tool_calls": [{ "id": "c1", "function": { "name": "f", "arguments": "{bad" } }]
+				}
+			}]
+		});
+		assert!(matches!(parse_openai_tool_reply(&bad_json, "m"), Err(AiError::Protocol(_))));
+
+		let anth_trunc = json!({ "model": "m", "stop_reason": "max_tokens", "content": [] });
+		assert!(matches!(parse_anthropic_tool_reply(&anth_trunc, "m"), Err(AiError::Protocol(_))));
+
+		let mut history = vec![
+			ChatMessage::User("x".repeat(100)),
+			ChatMessage::Assistant {
+				text:       "y".repeat(100),
+				tool_calls: vec![ToolCall {
+					id:   String::from("1"),
+					name: String::from("t"),
+					args: json!({}),
+				}],
+			},
+			ChatMessage::Tool {
+				id:       String::from("1"),
+				name:     String::from("t"),
+				content:  "z".repeat(100),
+				is_error: false,
+			},
+			ChatMessage::User(String::from("latest")),
+		];
+		trim_history(&mut history, 40);
+		assert_eq!(history.len(), 1);
+		assert!(matches!(&history[0], ChatMessage::User(u) if u == "latest"));
+
+		let loop_reply = json!({
+			"model": "gpt-test",
+			"choices": [{
+				"message": {
+					"role": "assistant",
+					"tool_calls": [{ "id": "c", "function": { "name": "noop", "arguments": "{}" } }]
+				}
+			}]
+		})
+		.to_string();
+		let (base, server) = spawn_mock_http(vec![loop_reply; MAX_ROUNDS]);
+		let backend = ResolvedBackend::OpenAiCompat {
+			url:     format!("{base}/v1/chat/completions"),
+			model:   String::from("gpt-4o-mini"),
+			api_key: None,
+		};
+		let mut h = vec![ChatMessage::User(String::from("loop"))];
+		let cancel = AtomicBool::new(false);
+		let res = run_tool_loop(
+			&backend,
+			"",
+			&mut h,
+			&[],
+			Duration::from_secs(5),
+			&cancel,
+			&mut |_| {},
+			&mut |_, _, _| ToolResult::ok("ok"),
+		);
+		assert!(matches!(res, Err(AiError::Protocol(msg)) if msg.contains("maximum rounds")));
+		let _ = server.join();
 	}
 }

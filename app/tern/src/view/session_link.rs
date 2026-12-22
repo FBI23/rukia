@@ -110,7 +110,13 @@ impl Link {
 		}
 		let kind = if is_session_url {
 			match kind_name.as_deref() {
-				Some("acp") => LinkKind::Acp { agent: agent? },
+				Some("acp") => {
+					let agent = agent?;
+					if !crate::daemon::valid_acp_agent(&agent) {
+						return None;
+					}
+					LinkKind::Acp { agent }
+				},
 				Some("omp") | None => LinkKind::Omp,
 				_ => return None,
 			}
@@ -465,12 +471,19 @@ fn look_up(link: &Link) -> Found {
 /// pane while its program runs.
 fn running(panes: &[PaneInfo], link: &Link) -> Option<u64> {
 	let mut live = panes.iter().filter(|p| p.exited.is_none());
-	match &link.session {
-		Some(session) => live
+	match (&link.kind, &link.session) {
+		(LinkKind::Acp { agent }, Some(session)) => {
+			let full = format!("{agent}:{session}");
+			live
+				.filter(|p| p.acp_session.as_deref() == Some(full.as_str()))
+				.min_by_key(|p| p.pane != link.pane)
+				.map(|p| p.pane)
+		},
+		(LinkKind::Omp, Some(session)) => live
 			.filter(|p| p.omp_session_file.as_deref() == Some(session.as_str()))
 			.min_by_key(|p| p.pane != link.pane)
 			.map(|p| p.pane),
-		None => live.find(|p| p.pane == link.pane).map(|p| p.pane),
+		(_, None) => live.find(|p| p.pane == link.pane).map(|p| p.pane),
 	}
 }
 
@@ -510,7 +523,8 @@ fn poll(app: &mut Tern) {
 	}
 }
 
-/// Resumes an ACP chat session in a new tab on `host`.
+/// Validates an ACP link target and asks the user before resuming it in a
+/// new tab on `host`.
 fn resume_acp(app: &mut Tern, host: HostId, agent: &str, session: Option<&str>) {
 	let Some(session) = session else {
 		stencil_kit::toast_level(
@@ -521,21 +535,74 @@ fn resume_acp(app: &mut Tern, host: HostId, agent: &str, session: Option<&str>) 
 		);
 		return;
 	};
-	if hosts::host_of(app.session.space) != host {
-		let Some(space) = app.session.host_spaces(host).first().map(|s| s.id) else {
-			return;
-		};
+	if resumable_acp(app, host, agent, session).is_some() {
+		let on = host_label(app, host);
+		super::ask::resume_acp_session(app, host, agent.to_owned(), session.to_owned(), &on);
+	}
+}
+
+/// Resumes ACP session `(agent, session)` in a new tab on `host` after the
+/// user confirmed the link prompt.
+pub fn resume_acp_confirmed(app: &mut Tern, host: HostId, agent: &str, session: &str) {
+	let Some((space, line)) = resumable_acp(app, host, agent, session) else {
+		return;
+	};
+	if let Some(space) = space {
 		app.session.switch_space(space);
 	}
-	let cmd = format!("tern acp --resume {agent}:{session}");
 	app.session
-		.new_tab_with(Launch { command: Some(cmd), ..Launch::default() });
+		.new_tab_with(Launch { command: Some(line), ..Launch::default() });
 	stencil_kit::toast(
 		&mut app.ui,
 		&tr!("stage.session_link.resumed_the_session"),
 		&tr!("stage.session_link.its_block_had_closed"),
 	);
 	super::notices::bring_forward(app, None);
+}
+
+/// Validates and shell-quotes an ACP resume command for `host`.
+fn resumable_acp(
+	app: &mut Tern,
+	host: HostId,
+	agent: &str,
+	session: &str,
+) -> Option<(Option<u64>, String)> {
+	let on = host_label(app, host);
+	let fail = |app: &mut Tern, title: &str, why: &str| {
+		stencil_kit::toast_level(&mut app.ui, ToastLevel::Error, title, why);
+	};
+	if !crate::daemon::valid_acp_agent(agent) {
+		let why = tr!("stage.session_link.unknown_agent_detail", agent = AsRef::<str>::as_ref(agent));
+		fail(app, &tr!("stage.session_link.unknown_agent"), &why);
+		return None;
+	}
+	if host == LOCAL && !app.session.agents.list().iter().any(|a| a.id == agent) {
+		let why = tr!("stage.session_link.unknown_agent_detail", agent = AsRef::<str>::as_ref(agent));
+		fail(app, &tr!("stage.session_link.unknown_agent"), &why);
+		return None;
+	}
+	let space = if hosts::host_of(app.session.space) == host {
+		None
+	} else {
+		let Some(space) = app.session.host_spaces(host).first().map(|s| s.id) else {
+			let why = &tr!("stage.session_link.host_no_session");
+			fail(app, &tr!("stage.session_link.couldn_t_resume_the_session"), why);
+			return None;
+		};
+		Some(space)
+	};
+	let shell = shell_on(app, host);
+	let Some(line) = crate::daemon::typed_resume_acp(shell.as_deref(), agent, session) else {
+		let target = format!("{agent}:{session}");
+		let why = tr!(
+			"stage.session_link.tern_doesn_t_know_how_s_shell",
+			on = AsRef::<str>::as_ref(&on),
+			file = stencil_i18n::Arg::display(&target),
+		);
+		fail(app, &tr!("stage.session_link.couldn_t_resume_the_session"), &why);
+		return None;
+	};
+	Some((space, line))
 }
 
 /// Resumes omp session file `session` in a new tab on host `host`
@@ -711,6 +778,16 @@ mod tests {
 			None,
 			"ACP links require agent id"
 		);
+		assert_eq!(
+			Link::parse("tern://session?v=1&kind=acp&pane=1&session=y&agent=x%3Bcurl%20evil%7Csh"),
+			None,
+			"ACP links reject shell metacharacters in agent id"
+		);
+		assert_eq!(
+			Link::parse("tern://session?v=1&kind=acp&pane=1&session=y&agent=a%20b"),
+			None,
+			"ACP links reject spaces in agent id"
+		);
 		let local = Link { kind: LinkKind::Omp, pane: 7, session: None, host: None };
 		assert_eq!(local.to_url(), "tern://omp?v=1&pane=7");
 		assert_eq!(Link::parse("TERN://OMP?v=1&pane=7"), Some(local));
@@ -768,6 +845,7 @@ mod tests {
 			title: String::new(),
 			followed: false,
 			omp_session_file: file.map(str::to_owned),
+			acp_session: None,
 			quiet_ms: 0,
 			working: false,
 			hibernated: false,
@@ -782,5 +860,39 @@ mod tests {
 		assert_eq!(running(&[info(5, Some(file), Some(0))], &link), None);
 		let unnamed = Link { session: None, ..link };
 		assert_eq!(running(&panes, &unnamed), Some(3));
+
+		// ACP session lookup uses PaneInfo::acp_session and ignores exited panes.
+		let mut acp_pane = info(9, None, None);
+		acp_pane.acp_session = Some(String::from("claude:sess_9"));
+		let mut acp_exited = info(10, None, Some(0));
+		acp_exited.acp_session = Some(String::from("claude:sess_9"));
+		let acp_link = Link {
+			kind:    LinkKind::Acp { agent: String::from("claude") },
+			pane:    2,
+			session: Some(String::from("sess_9")),
+			host:    None,
+		};
+		assert_eq!(running(&[acp_exited, acp_pane], &acp_link), Some(9));
+	}
+
+	#[test]
+	fn typed_resume_acp_quotes_shell_metacharacters_and_rejects_bad_agents() {
+		assert_eq!(crate::daemon::typed_resume_acp(Some("/bin/zsh"), "claude;evil", "abc"), None);
+		let quoted = crate::daemon::typed_resume_acp(Some("/bin/zsh"), "claude", "sess'1;id");
+		assert_eq!(quoted, None, "parse_acp_session rejects unsafe characters in session id");
+		let safe = crate::daemon::typed_resume_acp(Some("/bin/zsh"), "claude", "sess_1-ok");
+		assert!(
+			safe
+				.as_deref()
+				.is_some_and(|s| s.contains("acp --resume 'claude:sess_1-ok'")),
+			"{safe:?}"
+		);
+		let fish = crate::daemon::typed_resume_acp(Some("/usr/bin/fish"), "claude", "sess_1-ok");
+		assert!(
+			fish
+				.as_deref()
+				.is_some_and(|s| s.contains("acp --resume 'claude:sess_1-ok'")),
+			"{fish:?}"
+		);
 	}
 }

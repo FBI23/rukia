@@ -1239,6 +1239,8 @@ message PaneInfo {
   bool keep_awake = 18;
   // The daemon can stop and resume this program (level 84).
   bool can_sleep = 19;
+  // The ACP chat session reported by the pane (`<agent>:<session>`).
+  optional string acp_session = 20;
 }
 
 // One process of a pane.

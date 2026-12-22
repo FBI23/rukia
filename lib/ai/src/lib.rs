@@ -4,6 +4,7 @@
 
 pub mod acp_runner;
 pub mod config;
+pub mod host_rpc;
 pub mod http;
 pub mod mcp_bridge;
 pub mod tools;
@@ -19,6 +20,9 @@ pub enum AiError {
 	/// No usable provider is configured or available on this machine.
 	#[error("no AI provider configured; set a base URL, API key, or install an ACP agent")]
 	Unconfigured,
+	/// An explicit provider or agent selection cannot be satisfied.
+	#[error("{0}")]
+	Config(String),
 	/// An HTTP endpoint returned a non-2xx status.
 	#[error("HTTP {status}: {message}")]
 	HttpStatus {
