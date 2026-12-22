@@ -218,7 +218,7 @@ pub static OMP: Tool = Tool {
 		version_args: &["--version"],
 		version_in:   crate::omp::version_in,
 		installer:    true,
-		offered:      true,
+		offered:      false,
 	}),
 };
 

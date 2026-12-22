@@ -1,5 +1,8 @@
 # Repository Guidelines
 
+> **Rukia Fork Notes:** This repo is the `FBI23/rukia` fork of `stencil-hq/tern`.
+> See workspace docs [../AGENTS.md](../AGENTS.md), [../DECISIONS.md](../DECISIONS.md), and [../STATUS.md](../STATUS.md) before architectural edits.
+
 Commands live in `justfile` (`just --list`). Repo layout and overview live in `README.md`.
 
 ## Tooling & Builds

@@ -199,9 +199,11 @@ fn wait_facts<'a>(pane: &Pane, reply: Option<&'a Node>) -> WaitFacts<&'a str> {
 	WaitFacts {
 		pending:       submitting(pane),
 		expects_reply: chat(pane).is_some()
-			|| pane.agent.command.as_deref().is_some_and(|command| {
-				crate::program::Program::of_line(command) == crate::program::Program::Omp
-			}),
+			|| pane
+				.agent
+				.command
+				.as_deref()
+				.is_some_and(|command| crate::program::Program::of_line(command).is_chat_agent()),
 		reply:         reply.map(Node::id),
 	}
 }
@@ -223,9 +225,11 @@ pub fn state(pane: &Pane) -> &'static str {
 		|| pane.working()
 		|| (!pane.commands.reports
 			&& chat.is_none()
-			&& pane.agent.command.as_deref().is_some_and(|command| {
-				crate::program::Program::of_line(command) != crate::program::Program::Omp
-			})
+			&& pane
+				.agent
+				.command
+				.as_deref()
+				.is_some_and(|command| !crate::program::Program::of_line(command).is_chat_agent())
 			&& pane.busy())
 	{
 		"working"
@@ -933,7 +937,11 @@ mod tests {
 
 	#[test]
 	fn agents_start_owns_prompt_and_submits_once_when_ready() {
-		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let settings = Settings {
+			agent_command: String::from(crate::settings::DEFAULT_AGENT),
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
 		let lua = mlua::Lua::new();
 		super::super::scoped(&lua, &mut app, &super::super::Caller::Plugin("test".into()), |cx| {
 			lua.globals().set("cx", cx)?;
@@ -1310,7 +1318,11 @@ mod tests {
 
 	#[test]
 	fn agents_start_expands_home_relative_cwd_on_the_launch_host() {
-		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let settings = Settings {
+			agent_command: String::from(crate::settings::DEFAULT_AGENT),
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
 		let home = crate::session::home_dir();
 		let lua = mlua::Lua::new();
 		super::super::scoped(&lua, &mut app, &super::super::Caller::Plugin("test".into()), |cx| {

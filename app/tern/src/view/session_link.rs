@@ -47,39 +47,60 @@ use crate::{
 
 /// What a link starts with: Tern's scheme and the `omp` host.
 const PREFIX: &str = "tern://omp";
+/// What a generic session link starts with (`tern://session?v=1&kind=acp&...`).
+const SESSION_PREFIX: &str = "tern://session";
 /// The link format's version (`v`).
 const VERSION: &str = "1";
 /// The longest link read.
 const MAX_LINK: usize = 8 << 10;
 
-/// A link to an omp session: `tern://omp?v=1&pane=<id>[&session=<file>]`
-/// `[&host=<name>]` (query values form-encoded).
+/// What kind of agent session a [`Link`] names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkKind {
+	/// An omp session (`tern://omp?v=1&...`).
+	Omp,
+	/// An ACP chat session (`tern://session?v=1&kind=acp&agent=<id>&...`).
+	Acp {
+		/// The ACP agent id (`claude`, `codex`, custom id, ...).
+		agent: String,
+	},
+}
+
+/// A link to an agent session:
+/// - `tern://omp?v=1&pane=<id>[&session=<file>][&host=<name>]`
+/// - `tern://session?v=1&kind=acp&agent=<id>&pane=<id>[&session=<id>][&
+///   host=<name>]`
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
+	/// Whether this link targets an omp or ACP session.
+	pub kind:    LinkKind,
 	/// The pane the session ran in, as its daemon numbers it.
 	pub pane:    u64,
-	/// The session file, when omp reported it.
+	/// The session file/id, when reported.
 	pub session: Option<String>,
 	/// The host the session ran on, by name; `None`: this machine.
 	pub host:    Option<String>,
 }
 
 impl Link {
-	/// Reads a link; `None` for anything but a well-formed `tern://omp` link
-	/// of [`VERSION`] (unknown fields are skipped, a session that is no
-	/// session file is dropped).
+	/// Reads a link; `None` for anything but a well-formed `tern://omp` or
+	/// `tern://session` link of [`VERSION`].
 	pub fn parse(url: &str) -> Option<Self> {
 		let url = url.trim();
 		if url.len() > MAX_LINK || !is_link(url) {
 			return None;
 		}
+		let is_session_url = matches_prefix(url, SESSION_PREFIX);
 		let parsed = url::Url::parse(url).ok()?;
 		let (mut version, mut pane, mut session, mut host) = (None, None, None, None);
+		let (mut kind_name, mut agent) = (None, None);
 		for (key, value) in parsed.query_pairs() {
 			match &*key {
 				"v" => version = Some(value.into_owned()),
+				"kind" => kind_name = Some(value.into_owned()),
+				"agent" => agent = Some(value.trim().to_owned()).filter(|a| !a.is_empty()),
 				"pane" => pane = value.parse::<u64>().ok().filter(|&p| hosts::native(p) == p),
-				"session" => session = crate::daemon::session_file(&value).map(str::to_owned),
+				"session" => session = Some(value.into_owned()).filter(|s| !s.is_empty()),
 				"host" => host = Some(value.trim().to_owned()).filter(|h| !h.is_empty()),
 				_ => {},
 			}
@@ -87,32 +108,57 @@ impl Link {
 		if version.as_deref() != Some(VERSION) {
 			return None;
 		}
-		Some(Self { pane: pane?, session, host })
+		let kind = if is_session_url {
+			match kind_name.as_deref() {
+				Some("acp") => LinkKind::Acp { agent: agent? },
+				Some("omp") | None => LinkKind::Omp,
+				_ => return None,
+			}
+		} else {
+			LinkKind::Omp
+		};
+		let session = match &kind {
+			LinkKind::Omp => session.and_then(|s| crate::daemon::session_file(&s).map(str::to_owned)),
+			LinkKind::Acp { .. } => session.filter(|s| !s.chars().any(char::is_control)),
+		};
+		Some(Self { kind, pane: pane?, session, host })
 	}
 
 	/// The link as text.
 	pub fn to_url(&self) -> String {
 		let mut query = url::form_urlencoded::Serializer::new(String::new());
-		query
-			.append_pair("v", VERSION)
-			.append_pair("pane", &self.pane.to_string());
+		query.append_pair("v", VERSION);
+		let prefix = match &self.kind {
+			LinkKind::Omp => PREFIX,
+			LinkKind::Acp { agent } => {
+				query.append_pair("kind", "acp").append_pair("agent", agent);
+				SESSION_PREFIX
+			},
+		};
+		query.append_pair("pane", &self.pane.to_string());
 		if let Some(session) = &self.session {
 			query.append_pair("session", session);
 		}
 		if let Some(host) = &self.host {
 			query.append_pair("host", host);
 		}
-		format!("{PREFIX}?{}", query.finish())
+		format!("{prefix}?{}", query.finish())
 	}
 }
 
-/// Whether `url` is meant as a session link (whatever is wrong with it):
-/// `tern://omp` in any case, with or without a query.
-fn is_link(url: &str) -> bool {
+/// Whether `url` starts with `prefix` (case-insensitive) followed by end, `?`,
+/// or `/`.
+fn matches_prefix(url: &str, prefix: &str) -> bool {
 	let url = url.trim();
-	url.get(..PREFIX.len())
-		.is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
-		&& matches!(url.as_bytes().get(PREFIX.len()), None | Some(b'?' | b'/'))
+	url.get(..prefix.len())
+		.is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+		&& matches!(url.as_bytes().get(prefix.len()), None | Some(b'?' | b'/'))
+}
+
+/// Whether `url` is meant as a session link (whatever is wrong with it):
+/// `tern://omp` or `tern://session` in any case, with or without a query.
+fn is_link(url: &str) -> bool {
+	matches_prefix(url, PREFIX) || matches_prefix(url, SESSION_PREFIX)
 }
 
 /// The daemon lookups under way ([`open_url`] of a session not in this
@@ -141,10 +187,10 @@ enum Found {
 	Failed(String),
 }
 
-/// Whether pane `pane` runs an omp chat a link can name: its program runs,
-/// showing omp's chat or having reported an omp session.
+/// Whether pane `pane` runs a linkable agent chat (omp or ACP).
 fn runs_omp(pane: &Pane) -> bool {
-	pane.term.is_some() && (pane.shows_omp() || pane.omp_session().is_some())
+	pane.term.is_some()
+		&& (pane.shows_omp() || pane.omp_session().is_some() || pane.acp_session().is_some())
 }
 
 /// The pane of the active tab a link names: the focused one when it runs
@@ -171,14 +217,23 @@ pub fn tab_shows(app: &Tern, id: u64) -> bool {
 		.is_some_and(|tab| tab.root.leaves().into_iter().any(|pane| shows(app, pane)))
 }
 
-/// The link to pane `id`'s omp session; `None` when it runs none.
+/// The link to pane `id`'s omp or ACP session; `None` when it runs none.
 fn link_of(app: &Tern, id: u64) -> Option<Link> {
 	let pane = app.session.pane(id).filter(|p| runs_omp(p))?;
 	let host = hosts::host_of(id);
+	let (kind, session) = if let Some(acp) = pane.acp_session() {
+		let (agent, sid) = acp
+			.split_once(':')
+			.map_or((acp, None), |(a, s)| (a, Some(s.to_owned())));
+		(LinkKind::Acp { agent: agent.to_owned() }, sid)
+	} else {
+		(LinkKind::Omp, pane.omp_session().map(str::to_owned))
+	};
 	Some(Link {
-		pane:    hosts::native(id),
-		session: pane.omp_session().map(str::to_owned),
-		host:    (host != LOCAL)
+		kind,
+		pane: hosts::native(id),
+		session,
+		host: (host != LOCAL)
 			.then(|| app.session.host(host).map(|h| h.name.clone()))
 			.flatten(),
 	})
@@ -297,7 +352,10 @@ fn open(app: &mut Tern, link: Link) {
 		ask_daemon(app, link);
 		return;
 	}
-	resume(app, host, link.session.as_deref());
+	match &link.kind {
+		LinkKind::Omp => resume(app, host, link.session.as_deref()),
+		LinkKind::Acp { agent } => resume_acp(app, host, agent, link.session.as_deref()),
+	}
 }
 
 /// Follows the links [`open`] held back once this machine's daemon settled;
@@ -329,14 +387,19 @@ fn find(app: &Tern, host: HostId, link: &Link) -> Option<u64> {
 		.panes
 		.iter()
 		.filter(|p| hosts::host_of(p.id) == host && p.term.is_some());
-	match &link.session {
-		Some(session) => panes
+	match (&link.kind, &link.session) {
+		(LinkKind::Acp { agent }, Some(session)) => {
+			let full = format!("{agent}:{session}");
+			panes
+				.filter(|p| p.acp_session() == Some(full.as_str()))
+				.min_by_key(|p| p.id != ran_in)
+				.map(|p| p.id)
+		},
+		(LinkKind::Omp, Some(session)) => panes
 			.filter(|p| p.omp_session() == Some(session.as_str()))
 			.min_by_key(|p| p.id != ran_in)
 			.map(|p| p.id),
-		None => panes
-			.find(|p| p.id == ran_in && p.shows_omp())
-			.map(|p| p.id),
+		(_, None) => panes.find(|p| p.id == ran_in && runs_omp(p)).map(|p| p.id),
 	}
 }
 
@@ -429,7 +492,10 @@ fn poll(app: &mut Tern) {
 	for (link, found) in answers {
 		match found {
 			Found::Shown => {},
-			Found::Gone => resume(app, LOCAL, link.session.as_deref()),
+			Found::Gone => match &link.kind {
+				LinkKind::Omp => resume(app, LOCAL, link.session.as_deref()),
+				LinkKind::Acp { agent } => resume_acp(app, LOCAL, agent, link.session.as_deref()),
+			},
 			Found::Failed(error) => {
 				tracing::warn!(%error, "cannot look up a session link in the daemon");
 				stencil_kit::toast_level(
@@ -442,6 +508,34 @@ fn poll(app: &mut Tern) {
 		}
 		app.render();
 	}
+}
+
+/// Resumes an ACP chat session in a new tab on `host`.
+fn resume_acp(app: &mut Tern, host: HostId, agent: &str, session: Option<&str>) {
+	let Some(session) = session else {
+		stencil_kit::toast_level(
+			&mut app.ui,
+			ToastLevel::Error,
+			&tr!("stage.session_link.the_chat_is_gone"),
+			"Its block closed before the agent reported a session id.",
+		);
+		return;
+	};
+	if hosts::host_of(app.session.space) != host {
+		let Some(space) = app.session.host_spaces(host).first().map(|s| s.id) else {
+			return;
+		};
+		app.session.switch_space(space);
+	}
+	let cmd = format!("tern acp --resume {agent}:{session}");
+	app.session
+		.new_tab_with(Launch { command: Some(cmd), ..Launch::default() });
+	stencil_kit::toast(
+		&mut app.ui,
+		&tr!("stage.session_link.resumed_the_session"),
+		&tr!("stage.session_link.its_block_had_closed"),
+	);
+	super::notices::bring_forward(app, None);
 }
 
 /// Resumes omp session file `session` in a new tab on host `host`
@@ -599,12 +693,25 @@ mod tests {
 	#[test]
 	fn links_round_trip_and_reject_what_they_cannot_find() {
 		let link = Link {
+			kind:    LinkKind::Omp,
 			pane:    42,
 			session: Some(String::from("/Users/me/.omp/agent/sessions/a b&c/1_x.jsonl")),
 			host:    Some(String::from("build box")),
 		};
 		assert_eq!(Link::parse(&link.to_url()), Some(link));
-		let local = Link { pane: 7, session: None, host: None };
+		let acp = Link {
+			kind:    LinkKind::Acp { agent: String::from("claude") },
+			pane:    11,
+			session: Some(String::from("sess_123")),
+			host:    Some(String::from("dev")),
+		};
+		assert_eq!(Link::parse(&acp.to_url()), Some(acp));
+		assert_eq!(
+			Link::parse("tern://session?v=1&kind=acp&pane=7"),
+			None,
+			"ACP links require agent id"
+		);
+		let local = Link { kind: LinkKind::Omp, pane: 7, session: None, host: None };
 		assert_eq!(local.to_url(), "tern://omp?v=1&pane=7");
 		assert_eq!(Link::parse("TERN://OMP?v=1&pane=7"), Some(local));
 		assert_eq!(Link::parse("tern://omp?v=2&pane=7"), None);
@@ -668,7 +775,8 @@ mod tests {
 			keep_awake: false,
 		};
 		let file = "/s/1.jsonl";
-		let link = Link { pane: 3, session: Some(file.to_owned()), host: None };
+		let link =
+			Link { kind: LinkKind::Omp, pane: 3, session: Some(file.to_owned()), host: None };
 		let panes = [info(5, Some(file), None), info(3, Some("/s/2.jsonl"), None)];
 		assert_eq!(running(&panes, &link), Some(5));
 		assert_eq!(running(&[info(5, Some(file), Some(0))], &link), None);

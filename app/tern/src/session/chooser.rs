@@ -146,6 +146,7 @@ mod tests {
 	#[test]
 	fn an_agent_meant_for_its_own_tab_still_takes_the_choosers_place() {
 		let mut s = asking();
+		s.settings.agent_command = String::from(crate::settings::DEFAULT_AGENT);
 		s.settings.agent_placement = AgentPlacement::NewTab;
 		let id = chooser(&s);
 		let tabs = s.tabs.len();

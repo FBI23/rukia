@@ -27,17 +27,36 @@ use crate::settings::Settings;
 /// Runs typed `cli` with `args`: its chat, or the CLI itself.
 pub(super) fn run(cli: &str, args: &[String]) -> ExitCode {
 	let passthrough = || super::passthrough(cli, args);
-	if !BUILTINS.iter().any(|builtin| builtin.id == cli) || no_tsp(|key| std::env::var_os(key)) {
+	if no_tsp(|key| std::env::var_os(key)) {
 		return passthrough();
 	}
 	let settings = Settings::load();
+	let is_builtin = BUILTINS.iter().any(|builtin| builtin.id == cli);
+	let is_custom_typed = settings.agents.custom.iter().any(|c| {
+		c.typed
+			&& (c
+				.cli
+				.as_deref()
+				.map(str::trim)
+				.filter(|s| !s.is_empty())
+				.unwrap_or(&c.id)
+				== cli
+				|| c.id == cli)
+	});
+	if !is_builtin && !is_custom_typed {
+		return passthrough();
+	}
 	// A shell started before the question was answered still wraps the CLIs
 	// after it is answered: `Some(false)` is the answer, `None` asks below.
 	if settings.agents.auto_acp == Some(false) || settings.agents.keep_tui.iter().any(|id| id == cli)
 	{
 		return passthrough();
 	}
-	let Some(chat) = grammar::chat(cli, args) else {
+	let Some(chat) = (if is_builtin {
+		grammar::chat(cli, args)
+	} else {
+		args.is_empty().then(crate::acp::Chat::default)
+	}) else {
 		return passthrough();
 	};
 	let Some(dirs) = Dirs::current() else {
@@ -45,7 +64,11 @@ pub(super) fn run(cli: &str, args: &[String]) -> ExitCode {
 	};
 	let path = std::env::var_os("PATH").unwrap_or_default();
 	let agents = super::detect(&settings, &dirs, &path);
-	let Some(agent) = agents.iter().find(|agent| agent.id == cli).cloned() else {
+	let Some(agent) = agents
+		.iter()
+		.find(|agent| agent.typed && (agent.id == cli || agent.cli.as_deref() == Some(cli)))
+		.cloned()
+	else {
 		return passthrough();
 	};
 	if !agent.available {

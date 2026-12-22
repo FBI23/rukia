@@ -90,6 +90,14 @@ pub struct CustomAgent {
 	/// Environment variables set for the program.
 	#[serde(default)]
 	pub env:     BTreeMap<String, String>,
+	/// Optional CLI name typed in a shell when `typed` is true (defaults to
+	/// `id`).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub cli:     Option<String>,
+	/// Whether typing `cli` (or `id`) in a shell opens this agent as an ACP
+	/// chat.
+	#[serde(default)]
+	pub typed:   bool,
 }
 
 /// An MCP server agents get in their sessions (`mcpServers`).
@@ -406,6 +414,8 @@ impl From<&CustomAgent> for stencil_acp::catalog::Custom {
 				.iter()
 				.map(|(key, value)| (key.clone(), value.clone()))
 				.collect(),
+			cli:     agent.cli.clone(),
+			typed:   agent.typed,
 		}
 	}
 }

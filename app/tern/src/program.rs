@@ -258,6 +258,24 @@ impl Program {
 		matches!(self, Self::Omp | Self::Hermes)
 	}
 
+	/// Any known coding agent CLI/harness, whether it draws a TSP chat
+	/// surface or its own terminal UI.
+	pub const fn is_agent_cli(self) -> bool {
+		matches!(
+			self,
+			Self::Omp
+				| Self::Hermes
+				| Self::Claude
+				| Self::Codex
+				| Self::Gemini
+				| Self::Copilot
+				| Self::CursorAgent
+				| Self::Opencode
+				| Self::Antigravity
+				| Self::Agent
+		)
+	}
+
 	/// Its full-color app icon (`tile-*`): an app's own, else its family's;
 	/// anything else the generic executable's.
 	pub const fn icon(self) -> Icon {
@@ -754,6 +772,11 @@ mod tests {
 		assert!(Program::launches_chat("hermes -c"));
 		assert!(!Program::launches_chat("omp commit"), "a subcommand");
 		assert!(!Program::launches_chat("claude"), "no surface to wait for");
+		assert!(Program::Claude.is_agent_cli());
+		assert!(Program::Codex.is_agent_cli());
+		assert!(Program::Opencode.is_agent_cli());
+		assert!(Program::Agent.is_agent_cli());
+		assert!(!Program::Vim.is_agent_cli());
 		assert!(!Program::launches_chat(""));
 	}
 

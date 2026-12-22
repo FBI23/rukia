@@ -73,6 +73,10 @@ pub const WEIGHT_RANGE: (u16, u16) = (100, 900);
 /// What agent blocks run by default.
 pub const DEFAULT_AGENT: &str = "omp";
 
+/// Sentinel [`Settings::agent_command`] value meaning "pick the first
+/// available ACP agent, or `omp` if installed".
+pub const AUTO_AGENT: &str = "auto";
+
 /// The default background opacity (%): the baked profile's
 /// `background-opacity = 0.6` ([`crate::profile`]).
 pub const DEFAULT_OPACITY: u8 = 60;
@@ -646,8 +650,9 @@ pub struct Settings {
 	/// editors: `--code-font`) as typed (Settings › Appearance › Code
 	/// font); empty uses the built-in faces.
 	pub code_font:               String,
-	/// What an agent block runs, through the login shell (`omp`).
-	pub agent_command:           String = String::from(DEFAULT_AGENT),
+	/// What an agent block runs, through the login shell; `"auto"` (or empty)
+	/// picks the first available ACP agent (or `omp` if installed).
+	pub agent_command:           String = String::from(AUTO_AGENT),
 	/// The microphone this window hosts an omp's `/live` voice with, for an
 	/// omp on another machine (Settings › Agents › Live voice ›
 	/// Microphone): a device id (`crate::live_audio`); empty uses the
@@ -1382,6 +1387,30 @@ pub enum AutoSave {
 }
 
 impl Settings {
+	/// Resolves the command a new agent block runs: an explicit
+	/// [`Self::agent_command`] first (when neither blank nor [`AUTO_AGENT`]),
+	/// else (on desktop) the first available ACP agent, else `omp` when
+	/// installed.
+	#[cfg(desktop)]
+	pub fn resolve_agent_command(&self, agents: &crate::agents::Agents) -> Option<String> {
+		let explicit = self.agent_command.trim();
+		if !explicit.is_empty() && !explicit.eq_ignore_ascii_case(AUTO_AGENT) {
+			return Some(explicit.to_owned());
+		}
+		if let Some(agent) = agents.list().iter().find(|a| a.available) {
+			return Some(crate::agents::acp_command(&agent.id));
+		}
+		agents.omp().then(|| String::from(DEFAULT_AGENT))
+	}
+
+	/// Non-desktop resolution of [`Self::agent_command`].
+	#[cfg(not(desktop))]
+	pub fn resolve_agent_command_plain(&self) -> Option<String> {
+		let explicit = self.agent_command.trim();
+		(!explicit.is_empty() && !explicit.eq_ignore_ascii_case(AUTO_AGENT))
+			.then(|| explicit.to_owned())
+	}
+
 	/// Whose conventions keys are read by: this host's, or
 	/// [`Keyboard::Swapped`] with [`Settings::swap_ctrl_cmd`] on macOS.
 	pub const fn keyboard(&self) -> Keyboard {

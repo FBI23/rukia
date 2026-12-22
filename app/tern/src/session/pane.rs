@@ -1334,7 +1334,7 @@ impl Pane {
 						.commands
 						.running
 						.as_ref()
-						.is_some_and(|r| program::Program::of_line(&r.line).is_chat_agent())
+						.is_some_and(|r| program::Program::of_line(&r.line).is_agent_cli())
 			};
 			agent.then(|| read(summary))
 		};
@@ -1597,6 +1597,25 @@ impl Pane {
 			})
 			.and_then(|(_, file)| shell_events::parse_omp_session(file))
 			.or(self.agent.listed_omp_session.as_deref())
+	}
+
+	/// The `tern acp` chat session (`<agent>:<session>`) this pane reports, if
+	/// any.
+	#[cfg(native)]
+	pub fn acp_session(&self) -> Option<&str> {
+		if let Some(shell_events::SessionHandle::Acp(session)) = &self.commands.handles.handle {
+			return Some(session.as_str());
+		}
+		self
+			.term
+			.as_ref()
+			.and_then(|t| {
+				t.screen()
+					.user_vars()
+					.iter()
+					.find(|(name, _)| name == shell_events::ACP_SESSION_VAR)
+			})
+			.and_then(|(_, value)| shell_events::parse_acp_session(value))
 	}
 
 	/// Where the omp session it runs keeps its `local://` files, when this

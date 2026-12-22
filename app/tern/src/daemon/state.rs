@@ -1103,6 +1103,12 @@ pub(super) fn typed_rerun(args: &[String], command: Option<&str>) -> Option<Stri
 /// editor, a monitor, a pager, lazygit. Builds, servers and scripts are
 /// not: running them again unasked could repeat what they did.
 pub(super) fn restartable(line: &str) -> bool {
+	restartable_with(line, &[])
+}
+
+/// Like [`restartable`], also recognizing user-configured agent command names.
+#[allow(dead_code, reason = "used by callers supplying custom harness names")]
+pub(super) fn restartable_with(line: &str, extra_agents: &[String]) -> bool {
 	use crate::program::Program;
 	if line.trim().is_empty()
 		|| line.chars().any(|c| {
@@ -1114,6 +1120,12 @@ pub(super) fn restartable(line: &str) -> bool {
 		return false;
 	};
 	let name = name.to_lowercase();
+	if extra_agents
+		.iter()
+		.any(|agent| agent.trim().eq_ignore_ascii_case(&name))
+	{
+		return true;
+	}
 	match Program::named(&name) {
 		Program::Claude
 		| Program::Codex

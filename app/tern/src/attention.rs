@@ -14,11 +14,11 @@ use serde_json::{Map, Value, json};
 use stencil_term::{
 	Notification, Screen,
 	status::{Record, State},
-	surface::{Document, Kind, Node},
+	surface::{Document, Kind, Node, part},
 };
 
 use crate::{
-	agent_snapshot::{edit_stat, find_node, node_text, role, short_question, summarize_question},
+	agent_snapshot::{edit_stat, find_node, node_text, short_question, summarize_question},
 	session::Alert,
 };
 
@@ -555,10 +555,10 @@ fn find_overlay_prompt(
 	fallback_msg: &str,
 	cap: usize,
 ) -> Option<Prompt> {
-	// Permission overlay (`omp.overlay.permission`).
-	if let Some(overlay) = find_node(doc, scope, &|n| role(n).starts_with("omp.overlay.permission"))
-	{
-		let raw_q = find_node(doc, overlay, &|n| role(n) == "omp.ask.question")
+	// Permission overlay (`overlayPart: "permission"` or
+	// `omp.overlay.permission`).
+	if let Some(overlay) = find_node(doc, scope, &|n| part::overlay(n) == Some("permission")) {
+		let raw_q = find_node(doc, overlay, &|n| part::action_part(n) == Some("question"))
 			.map(|n| node_text(doc, n))
 			.filter(|s| !s.is_empty())
 			.unwrap_or_else(|| fallback_msg.to_owned());
@@ -601,9 +601,9 @@ fn find_overlay_prompt(
 		});
 	}
 
-	// Ask overlay (`omp.overlay.ask`).
-	if let Some(overlay) = find_node(doc, scope, &|n| role(n).starts_with("omp.overlay.ask")) {
-		let raw_q = find_node(doc, overlay, &|n| role(n) == "omp.ask.question")
+	// Ask overlay (`overlayPart: "ask"` or `omp.overlay.ask`).
+	if let Some(overlay) = find_node(doc, scope, &|n| part::overlay(n) == Some("ask")) {
+		let raw_q = find_node(doc, overlay, &|n| part::action_part(n) == Some("question"))
 			.map(|n| node_text(doc, n))
 			.filter(|s| !s.is_empty())
 			.unwrap_or_else(|| fallback_msg.to_owned());
@@ -611,9 +611,9 @@ fn find_overlay_prompt(
 		let short = short_question(AskKind::Question.as_str(), &text);
 		// Only expose direct single-tap buttons when the sheet is a single radio
 		// option list (no typed inputs, no multi-select checkboxes, only 1 list).
-		let has_input = find_node(doc, overlay, &|n| role(n) == "omp.ask.input").is_some();
-		let has_check = find_node(doc, overlay, &|n| role(n) == "omp.ask.check").is_some();
-		let list_count = count_nodes(doc, overlay, &|n| role(n) == "omp.ask.options");
+		let has_input = find_node(doc, overlay, &|n| part::action_part(n) == Some("input")).is_some();
+		let has_check = find_node(doc, overlay, &|n| part::action_part(n) == Some("check")).is_some();
+		let list_count = count_nodes(doc, overlay, &|n| part::action_part(n) == Some("options"));
 		let submit_btn_id = find_action_button(doc, overlay, &["submit", "choose", "confirm"]);
 		let cancel_btn_id = find_action_button(doc, overlay, &["cancel", "decline", "skip"]);
 		let (list_id, labels, item_ids, first_detail) = if !has_input && !has_check && list_count == 1
@@ -643,10 +643,10 @@ fn find_overlay_prompt(
 		});
 	}
 
-	// Plan review overlay (`omp.overlay.planReview`).
-	if let Some(overlay) = find_node(doc, scope, &|n| role(n).starts_with("omp.overlay.planReview"))
-	{
-		let raw = find_node(doc, overlay, &|n| role(n) == "omp.ask.question")
+	// Plan review overlay (`overlayPart: "planReview"` or
+	// `omp.overlay.planReview`).
+	if let Some(overlay) = find_node(doc, scope, &|n| part::overlay(n) == Some("planReview")) {
+		let raw = find_node(doc, overlay, &|n| part::action_part(n) == Some("question"))
 			.map(|n| node_text(doc, n))
 			.filter(|s| !s.is_empty())
 			.or_else(|| (!fallback_msg.is_empty()).then(|| fallback_msg.to_owned()))
@@ -744,14 +744,14 @@ fn extract_option_list(
 	overlay: &Node,
 	cap: usize,
 ) -> (Option<String>, Vec<String>, Vec<String>, Option<String>) {
-	let Some(list) = find_node(doc, overlay, &|n| role(n) == "omp.ask.options") else {
+	let Some(list) = find_node(doc, overlay, &|n| part::action_part(n) == Some("options")) else {
 		return (None, Vec::new(), Vec::new(), None);
 	};
 	let mut labels = Vec::new();
 	let mut ids = Vec::new();
 	let mut detail: Option<String> = None;
 	for child in doc.children(list) {
-		if role(child) != "omp.ask.option" {
+		if part::action_part(child) != Some("option") {
 			continue;
 		}
 		let lbl = summarize_question(&node_text(doc, child), 28);
@@ -778,12 +778,13 @@ fn extract_option_list(
 	(Some(list.id().to_owned()), labels, ids, detail)
 }
 
-/// The buttons (`omp.btn`) of `overlay`'s action row, left to right.
+/// The buttons (`actionPart: "button"` or `omp.btn`) of `overlay`'s action row,
+/// left to right.
 fn action_buttons<'a>(doc: &'a Document, overlay: &'a Node) -> impl Iterator<Item = &'a Node> {
-	find_node(doc, overlay, &|n| role(n) == "omp.actions")
+	find_node(doc, overlay, &|n| part::action_part(n) == Some("actions"))
 		.into_iter()
 		.flat_map(|actions| doc.children(actions))
-		.filter(|b| role(b) == "omp.btn")
+		.filter(|b| part::action_part(b) == Some("button"))
 }
 
 /// The first of `overlay`'s action buttons keyed one of `keys`.
@@ -1012,5 +1013,50 @@ mod tests {
 		assert_eq!(p.events(Answer::Once), click("perm.actions.0"));
 		assert_eq!(p.events(Answer::Session), click("perm.actions.0"));
 		assert_eq!(p.events(Answer::Deny), click("perm.actions.deny"));
+	}
+
+	#[test]
+	fn neutral_overlay_and_action_parts_extract_permission_prompts() {
+		let mut screen = Screen::with_config(80, 24, stencil_term::Config {
+			surfaces: true,
+			..stencil_term::Config::default()
+		});
+		let send = |screen: &mut Screen, verb: &str, body: Value| {
+			screen.feed(format!("\x1b_tsp;{verb};{body}\x1b\\").as_bytes());
+		};
+		send(&mut screen, "o", json!({"id": "s1", "mode": "inline", "chat": true}));
+		send(
+			&mut screen,
+			"f",
+			json!({
+				"sf": "s1",
+				"s": 1,
+				"ops": [[
+					"add", "layer", "s1", null,
+					{"id": "layer", "k": "col", "c": [
+						{"id": "perm", "k": "col", "p": {"overlayPart": "permission"}, "c": [
+							{"id": "perm.q", "k": "md", "p": {"actionPart": "question", "md": "Edit file?"}},
+							{"id": "perm.actions", "k": "row", "p": {"actionPart": "actions"}, "c": [
+								{"id": "perm.actions.deny", "k": "row", "p": {"actionPart": "button"}, "c": [
+									{"id": "perm.actions.deny.l", "k": "text", "p": {"text": "Deny"}}
+								]},
+								{"id": "perm.actions.allow", "k": "row", "p": {"actionPart": "button", "tone": "accent"}, "c": [
+									{"id": "perm.actions.allow.l", "k": "text", "p": {"text": "Allow"}}
+								]}
+							]}
+						]}
+					]}
+				]]
+			}),
+		);
+		let p = prompt(&screen, "").expect("neutral permission prompt");
+		assert_eq!(p.kind, AskKind::Permission);
+		assert_eq!(p.options, ["Allow", "Deny"]);
+		assert_eq!(p.events(Answer::Once), vec![
+			json!({"ev": "action", "sf": "s1", "id": "perm.actions.allow", "act": "click"})
+		]);
+		assert_eq!(p.events(Answer::Deny), vec![
+			json!({"ev": "action", "sf": "s1", "id": "perm.actions.deny", "act": "click"})
+		]);
 	}
 }

@@ -38,7 +38,7 @@ use super::{At, TernPrefsModel};
 use crate::settings::agents::{CustomAgent, McpServer};
 use crate::{
 	settings::{
-		AgentPlacement, DEFAULT_AGENT, MAX_HIBERNATE_IDLE_MINUTES, MAX_HIBERNATE_RSS_MB,
+		AUTO_AGENT, AgentPlacement, DEFAULT_AGENT, MAX_HIBERNATE_IDLE_MINUTES, MAX_HIBERNATE_RSS_MB,
 		THOUGHT_LINES_RANGE,
 		agents::{AgentSettings, McpTransport},
 	},
@@ -96,20 +96,24 @@ pub fn discrete(settings: &AgentSettings) -> AgentSettings {
 		custom: settings
 			.custom
 			.iter()
-			.map(|_| crate::settings::agents::CustomAgent {
+			.map(|a| crate::settings::agents::CustomAgent {
 				id:      String::new(),
 				name:    String::new(),
 				command: String::new(),
 				args:    Vec::new(),
 				env:     BTreeMap::new(),
+				cli:     None,
+				typed:   a.typed,
 			})
 			.collect(),
 		..settings.clone()
 	}
 }
 
-/// The agent choices: (name, command it writes, sub), omp first.
+/// The agent choices: (name, command it writes, sub), Auto and available ACP
+/// agents first, `omp` only when installed or explicitly configured.
 fn choices(model: &TernPrefsModel) -> Vec<(String, String, String)> {
+	let current = model.settings.agent_command.trim();
 	#[cfg(desktop)]
 	let (omp, found): (bool, Vec<(String, String, String)>) = (
 		model.agents_omp,
@@ -120,20 +124,26 @@ fn choices(model: &TernPrefsModel) -> Vec<(String, String, String)> {
 			.map(|agent| (agent.name.clone(), crate::agents::acp_command(&agent.id), String::new()))
 			.collect(),
 	);
-	// No catalog on the web and iOS: omp alone.
 	#[cfg(not(desktop))]
 	let (omp, found) = {
 		let _ = model;
-		(true, Vec::new())
+		(false, Vec::new())
 	};
-	let sub = if omp {
-		String::new()
-	} else {
-		stencil_i18n::tr!("prefs.agents.not_found").into_owned()
-	};
-	std::iter::once((String::from("omp"), String::from(DEFAULT_AGENT), sub))
-		.chain(found)
-		.collect()
+	let mut out = vec![(
+		String::from("Auto (first available ACP agent)"),
+		String::from(AUTO_AGENT),
+		String::new(),
+	)];
+	out.extend(found);
+	if omp || current == DEFAULT_AGENT {
+		let sub = if omp {
+			String::new()
+		} else {
+			stencil_i18n::tr!("prefs.agents.not_found").into_owned()
+		};
+		out.push((String::from("omp"), String::from(DEFAULT_AGENT), sub));
+	}
+	out
 }
 
 /// The choice `command` is, if any.
@@ -829,6 +839,8 @@ fn custom_list(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel
 					command: String::new(),
 					args: Vec::new(),
 					env: BTreeMap::new(),
+					cli: None,
+					typed: false,
 				});
 			});
 			kit::refresh(doc, prefs);
@@ -918,6 +930,23 @@ fn custom_list(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel
 		let claims = Rc::clone(&claims);
 		own_tools_switch(doc, prefs, btns, &label_name, on, move |agents| {
 			claims.borrow_mut().flip(agents, i)
+		});
+		let typed_on = agent.typed;
+		let typed_label = format!("{label_name}: auto-wrap typed CLI");
+		let sw = doc.mount_component::<Switch>(
+			btns,
+			Switch::default().checked(typed_on).aria_label(typed_label),
+		);
+		doc.on_action::<SwitchAction>(sw, move |doc, SwitchAction::Changed(now)| {
+			super::with_model(doc, prefs, |m| {
+				if let Some(a) = host_agents(m).custom.get_mut(i) {
+					a.typed = *now;
+				}
+			});
+			doc.toggle_class(sw, "on", *now);
+			doc.set_attr(sw, "aria-checked", now.to_string());
+			kit::save_with::<TernPrefsModel>(doc, prefs, At::Host);
+			true
 		});
 		doc.set_input_value(name, &agent.name);
 		doc.set_input_value(id, &agent.id);
@@ -1488,6 +1517,8 @@ mod tests {
 			command: String::from("mine-acp"),
 			args:    Vec::new(),
 			env:     BTreeMap::new(),
+			cli:     None,
+			typed:   false,
 		}
 	}
 

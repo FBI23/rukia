@@ -130,7 +130,7 @@ pub fn start(
 	placement: Option<AgentPlacement>,
 	carly: bool,
 ) -> Result<u64, String> {
-	let command = command.unwrap_or_else(|| app.session.settings.agent_command.clone());
+	let command = command.unwrap_or_else(|| resolved_agent_command(app));
 	launchable(&command, &cwd, &prompt)?;
 	let id = app.session.new_agent(cwd, command, placement);
 	queue(app, id, prompt, carly);
@@ -152,7 +152,7 @@ pub fn dispatch(
 	at: stencil_math::Vec2,
 	prompt: String,
 ) -> Result<u64, String> {
-	let command = app.session.settings.agent_command.clone();
+	let command = resolved_agent_command(app);
 	let cwd = app
 		.session
 		.pane(plane)
@@ -169,6 +169,24 @@ pub fn dispatch(
 		})?;
 	queue(app, id, prompt, false);
 	Ok(id)
+}
+
+/// Resolves the configured default agent command for plugin/assistant launches.
+fn resolved_agent_command(app: &Tern) -> String {
+	#[cfg(desktop)]
+	{
+		app.session
+			.settings
+			.resolve_agent_command(&app.session.agents)
+			.unwrap_or_default()
+	}
+	#[cfg(not(desktop))]
+	{
+		app.session
+			.settings
+			.resolve_agent_command_plain()
+			.unwrap_or_default()
+	}
 }
 
 /// Whether an agent can start as `command` in `cwd` on `prompt`: none of
@@ -431,7 +449,7 @@ pub fn interrupt(app: &mut Tern, id: u64) -> Result<(), String> {
 		.ok_or_else(|| {
 			stencil_i18n::tr!("cli.plugins_cx_agents.agent_runs_no_program").into_owned()
 		})?;
-	let stop = omp_stop(pane);
+	let stop = surface_stop(pane);
 	let term = pane.term.as_mut().expect("a running program");
 	match stop {
 		Some(event) => term.respond(|screen| screen.surface_event(&event)),
@@ -440,14 +458,21 @@ pub fn interrupt(app: &mut Tern, id: u64) -> Result<(), String> {
 	Ok(())
 }
 
-/// The event omp's Stop sends, while `pane` runs omp and shows its composer.
-fn omp_stop(pane: &Pane) -> Option<Json> {
-	if pane.term.as_ref()?.screen().surfaces().app() != Some("omp") {
-		return None;
-	}
+/// The `interrupt` action event when `pane` shows a listening chat composer
+/// that supports it (omp, or any surface whose composer sets `interrupt:
+/// true`).
+fn surface_stop(pane: &Pane) -> Option<Json> {
+	let is_omp = pane.term.as_ref()?.screen().surfaces().app() == Some("omp");
 	let surface = chat(pane).filter(|surface| surface.listens())?;
 	let doc = surface.doc();
 	let composer = find(doc, doc.get("dock")?, &|node| part::composer(node) == Some("composer"))?;
+	let declares_interrupt = composer
+		.prop("interrupt")
+		.and_then(Json::as_bool)
+		.unwrap_or(false);
+	if !is_omp && !declares_interrupt {
+		return None;
+	}
 	Some(json!({
 		"ev": "action", "sf": surface.id(), "id": composer.id(), "act": "interrupt",
 	}))
