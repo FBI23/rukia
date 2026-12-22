@@ -1950,6 +1950,7 @@ mod tests {
 	#[test]
 	fn agents_starts_an_agent_block_owning_its_prompt() {
 		let mut app = command_app();
+		app.session.settings.agent_command = String::from("tern acp claude");
 		let answer = direct_call(
 			&mut app,
 			"agents",
@@ -1983,6 +1984,7 @@ mod tests {
 	#[test]
 	fn only_carlys_agent_prompts_are_her_turn() {
 		let mut app = command_app();
+		app.session.settings.agent_command = String::from("tern acp claude");
 		let tools = direct();
 		let agents = tools
 			.iter()

@@ -766,6 +766,11 @@ if [[ -n ${TERN_ACP-} ]]; then
 		builtin declare -F "$_ksi_cli" > /dev/null || builtin alias "$_ksi_cli" > /dev/null 2>&1 ||
 			builtin eval "$_ksi_cli() { _ksi_acp $_ksi_cli \"\$@\"; }"
 	done
+	for _ksi_cli in ${TERN_ACP_CLIS-}; do
+		[[ $_ksi_cli =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || continue
+		builtin declare -F "$_ksi_cli" > /dev/null || builtin alias "$_ksi_cli" > /dev/null 2>&1 ||
+			builtin eval "$_ksi_cli() { _ksi_acp $_ksi_cli \"\$@\"; }"
+	done
 	builtin unset _ksi_cli
 fi
 

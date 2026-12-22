@@ -330,6 +330,13 @@ function __ksi_setup --on-event fish_prompt --description "Turns the integration
 		for cli in claude codex copilot agy vibe
 			functions -q $cli; or eval "function $cli --wraps $cli; __ksi_acp $cli \$argv; end"
 		end
+		if set -q TERN_ACP_CLIS; and test -n "$TERN_ACP_CLIS"
+			for cli in (string split -n ' ' -- "$TERN_ACP_CLIS")
+				if string match -rq '^[A-Za-z_][A-Za-z0-9_-]*$' -- "$cli"
+					functions -q $cli; or eval "function $cli --wraps $cli; __ksi_acp $cli \$argv; end"
+				end
+			end
+		end
 	end
 	if set -q __ksi_resume_file; and test -n "$__ksi_resume_file"
 		set --local resume_file "$__ksi_resume_file"

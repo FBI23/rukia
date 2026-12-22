@@ -169,7 +169,15 @@ _tern_acp_resolve() {
 				rewrote=1
 				;;
 			(*)
-				'builtin' 'return' 1
+				'builtin' 'local' _tern_acp_extra=0 _ksi_extra
+				for _ksi_extra in ${(z)TERN_ACP_CLIS-}; do
+					if [[ $cmd == "$_ksi_extra" ]]; then
+						cli=$cmd
+						_tern_acp_extra=1
+						break
+					fi
+				done
+				(( _tern_acp_extra )) || 'builtin' 'return' 1
 				;;
 		esac
 		shift words

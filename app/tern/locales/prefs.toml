@@ -60184,3 +60184,57 @@ ur = "پل ریکوئسٹس، اشوز اور Actions رنز GitHub بلاک م�
 vi = "Pull request, issue và lượt chạy Actions mở trong một khối GitHub. Nhấp chuột cùng với {modifier} sẽ mở trang web."
 zh-Hans = "拉取请求、议题和 Actions 运行会在 GitHub 块中打开。点击时按住 {modifier} 则打开网页。"
 zh-Hant = "合併請求、議題和 Actions 執行會在 GitHub 區塊中開啟。點選時按住 {modifier} 則會開啟網頁。"
+
+[prefs.agents.auto_agent]
+en = "Auto (first available ACP agent)"
+
+[prefs.agents.ai_backend]
+en = "AI backend"
+
+[prefs.agents.ai_provider]
+en = "Provider"
+
+[prefs.agents.ai_provider_desc]
+en = "Backend used for Git AI, prompt ?, Inline AI, and Carly."
+
+[prefs.agents.ai_provider_auto]
+en = "Auto"
+
+[prefs.agents.ai_provider_acp]
+en = "ACP agent"
+
+[prefs.agents.ai_provider_anthropic]
+en = "Anthropic"
+
+[prefs.agents.ai_provider_openai]
+en = "OpenAI-compatible"
+
+[prefs.agents.ai_provider_omp]
+en = "omp"
+
+[prefs.agents.ai_model]
+en = "Model"
+
+[prefs.agents.ai_model_desc]
+en = "Optional model id; leave blank for the provider default."
+
+[prefs.agents.ai_base_url]
+en = "Base URL"
+
+[prefs.agents.ai_base_url_desc]
+en = "Endpoint for OpenAI-compatible or Ollama servers."
+
+[prefs.agents.ai_api_key_env]
+en = "API key env"
+
+[prefs.agents.ai_api_key_env_desc]
+en = "Optional environment variable name holding an API key."
+
+[prefs.agents.ai_acp_agent]
+en = "ACP agent"
+
+[prefs.agents.ai_acp_agent_desc]
+en = "Preferred ACP agent id; leave blank for the first available."
+
+[prefs.agents.typed_wrap]
+en = "{name}: auto-wrap typed CLI"

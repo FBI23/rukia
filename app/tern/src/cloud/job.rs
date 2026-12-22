@@ -2134,6 +2134,7 @@ mod tests {
 			title: String::new(),
 			followed: false,
 			omp_session_file: file.map(str::to_owned),
+			acp_session: None,
 			quiet_ms,
 			working,
 			hibernated: false,

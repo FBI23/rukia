@@ -932,8 +932,15 @@ fn agent(app: &Tern) -> Option<tern_carly::Agent> {
 		.cache_dir("Tern")?
 		.join("carly")
 		.join(window);
+	let mut ai = app.session.settings.ai_config(false);
+	if ai.provider == stencil_ai::Provider::Auto
+		&& std::env::var_os("TERN_CARLY_OMP").is_some_and(|v| !v.is_empty())
+	{
+		ai.provider = stencil_ai::Provider::Legacy;
+	}
 	Some(tern_carly::Agent::new(tern_carly::Config {
 		launcher: std::sync::Arc::new(crate::omp::carly_command),
+		ai,
 		model: app.session.settings.carly.model().to_owned(),
 		workspace,
 		state,
@@ -2694,6 +2701,10 @@ done
 				command.arg(&script);
 				Ok(command)
 			}),
+			ai:        stencil_ai::AiConfig {
+				provider: stencil_ai::Provider::Legacy,
+				..stencil_ai::AiConfig::default()
+			},
 			model:     String::from("@smol"),
 			workspace: dir.join("workspace"),
 			state:     dir.join("state"),

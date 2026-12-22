@@ -1,0 +1,35 @@
+[package]
+name = "stencil-ai"
+description = "Provider-agnostic AI backend layer: Direct HTTP (OpenAI-compatible and Anthropic) tool-calling loops, ACP agent delegation, bounded local tools, and a loopback MCP tool bridge."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+agent-client-protocol-schema.workspace = true
+flume.workspace = true
+getrandom.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+stencil-acp.workspace = true
+stencil-encoding.workspace = true
+stencil-filetype.workspace = true
+stencil-os.workspace = true
+stencil-thread = { workspace = true, features = ["ureq"] }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

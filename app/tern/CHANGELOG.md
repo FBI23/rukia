@@ -13,6 +13,20 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Git AI, prompt `?`, Inline AI, and Carly can now use OpenAI-compatible/Ollama endpoints, the Anthropic Messages API, or any ready ACP agent with a local tool bridge
+- Custom ACP agents can opt into shell auto-wrapping with an optional command alias
+- Copy link to chat now supports ACP sessions (`tern://session`) with confirmation before resuming
+- Usage widgets can read limits from a custom command
+
+### Changed
+
+- New agent blocks default to the first available ACP agent instead of requiring omp
+- omp is no longer offered for installation automatically on first run (manual install remains in the command palette)
+- Live voice hosting is now opt-in at build time instead of bundled by default
+- Known coding agent CLIs are recognized as agent panes without omp
+
 ## 1.0.2
 
 ### Breaking Changes

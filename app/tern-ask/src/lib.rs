@@ -23,6 +23,7 @@
 //! ❯ du -ah . | sort -rh | head -n 5            the next prompt, once taken
 //! ```
 
+mod backend;
 mod docs;
 pub mod drive;
 mod field;
@@ -40,6 +41,7 @@ use tern_sdk::{Font, Input, Options, Session, Surface, SurfaceOptions};
 
 pub use self::transcript::End;
 use self::{
+	backend::Backend,
 	field::Field,
 	omp::{Omp, Said},
 	plain::Printer,
@@ -65,6 +67,8 @@ pub struct Request {
 	pub question: String,
 	/// The omp command (Tern's or the user's); `None` when there is none.
 	pub omp:      Option<Command>,
+	/// Provider-agnostic AI configuration (Direct HTTP / ACP / legacy fallback).
+	pub ai:       stencil_ai::AiConfig,
 	/// The model ([`MODEL`] by default).
 	pub model:    String,
 	/// The thinking level ([`THINKING`] by default).
@@ -143,52 +147,79 @@ pub fn run(mut request: Request) -> Result<End, Error> {
 	Ok(end)
 }
 
-/// Starts omp for `request` (taking its command) and hands it the `docs` and
-/// `drive` tools.
-fn start(request: &mut Request, wake: impl Fn() + Send + 'static) -> Result<Omp, String> {
-	let Some(mut command) = request.omp.take() else {
-		return Err(stencil_i18n::tr!("error.missing").into_owned());
-	};
+/// Starts the configured backend for `request` (Direct HTTP, ACP + MCP, or
+/// `omp`).
+fn start(
+	request: &mut Request,
+	wake: impl Fn() + Send + Sync + 'static,
+) -> Result<Backend, String> {
 	let system = prompt::system(&prompt::Context {
 		shell:  request.shell.as_deref(),
 		cwd:    &request.cwd,
 		last:   request.last.as_deref(),
 		status: request.status,
 	});
-	let args: Vec<String> = [
-		"--mode",
-		"rpc",
-		"--no-session",
-		"--no-title",
-		"--no-skills",
-		"--no-rules",
-		"--no-extensions",
-		"--no-lsp",
-		"--no-context-files",
-		"--no-tools",
-		"--tools",
-		"read,grep,glob",
-		"--model",
-		&request.model,
-		"--thinking",
-		&request.thinking,
-		"--system-prompt",
-		&system,
-	]
-	.map(String::from)
-	.to_vec();
-	command.current_dir(&request.cwd);
-	let mut omp = Omp::start(command, &args, wake)
-		.map_err(|e| stencil_i18n::tr!("error.start", error = e.to_string()))?;
-	omp.send(
-		&json!({ "type": "set_host_tools", "tools": [docs::definition(), drive::definition()] }),
-	);
-	omp.send(&json!({ "type": "set_event_filter", "events": EVENTS, "messageUpdates": "delta" }));
-	Ok(omp)
+	let mut ai = request.ai.clone();
+	if !request.model.trim().is_empty() && !request.model.trim().starts_with('@') {
+		ai.model = request.model.trim().to_owned();
+	}
+	ai.fast = true;
+	let omp_cmd = request.omp.take();
+	let cwd = request.cwd.clone();
+	let model = request.model.clone();
+	let thinking = request.thinking.clone();
+	let sys_for_omp = system.clone();
+	let wake = std::sync::Arc::new(wake);
+	let wake_for_omp = std::sync::Arc::clone(&wake);
+	let wake_for_backend = std::sync::Arc::clone(&wake);
+	let mut backend = Backend::start(
+		ai,
+		system,
+		cwd.clone(),
+		move || {
+			let Some(mut command) = omp_cmd else {
+				return Err(stencil_i18n::tr!("error.missing").into_owned());
+			};
+			let args: Vec<String> = [
+				"--mode",
+				"rpc",
+				"--no-session",
+				"--no-title",
+				"--no-skills",
+				"--no-rules",
+				"--no-extensions",
+				"--no-lsp",
+				"--no-context-files",
+				"--no-tools",
+				"--tools",
+				"read,grep,glob",
+				"--model",
+				&model,
+				"--thinking",
+				&thinking,
+				"--system-prompt",
+				&sys_for_omp,
+			]
+			.map(String::from)
+			.to_vec();
+			command.current_dir(&cwd);
+			Omp::start(command, &args, move || wake_for_omp())
+				.map_err(|e| stencil_i18n::tr!("error.start", error = e.to_string()))
+		},
+		move || wake_for_backend(),
+	)?;
+	if matches!(backend, Backend::Omp(_)) {
+		backend.send(
+			&json!({ "type": "set_host_tools", "tools": [docs::definition(), drive::definition()] }),
+		);
+		backend
+			.send(&json!({ "type": "set_event_filter", "events": EVENTS, "messageUpdates": "delta" }));
+	}
+	Ok(backend)
 }
 
-/// Applies what omp said.
-fn hear(ask: &mut Ask, omp: &mut Omp, said: Said) {
+/// Applies what the backend said.
+fn hear(ask: &mut Ask, omp: &mut Backend, said: Said) {
 	match said {
 		Said::Frame(frame) => {
 			if let Some(answer) = ask.frame(&frame) {
@@ -208,7 +239,7 @@ const SHOW_CURSOR: &[u8] = b"\x1b[?25h";
 fn tsp(
 	mut session: Session<Msg>,
 	ask: &mut Ask,
-	omp: Option<&mut Omp>,
+	omp: Option<&mut Backend>,
 	question: &str,
 ) -> Result<(), Error> {
 	let title = if question.is_empty() {
@@ -241,7 +272,7 @@ fn exchange(
 	session: &mut Session<Msg>,
 	sf: Surface,
 	ask: &mut Ask,
-	mut omp: Option<&mut Omp>,
+	mut omp: Option<&mut Backend>,
 ) -> Result<(), Error> {
 	let mut field = Field::default();
 	// The field focused last; it moves with what the user answers.
@@ -320,7 +351,7 @@ fn escape(ask: &mut Ask, field: &mut Field) {
 }
 
 /// The exchange as plain text, until it is over.
-fn plain(ask: &mut Ask, mut omp: Option<&mut Omp>) {
+fn plain(ask: &mut Ask, mut omp: Option<&mut Backend>) {
 	let mut printer = Printer::new();
 	loop {
 		printer.print(ask);

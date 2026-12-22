@@ -811,6 +811,10 @@ fn serve_with(socket: &Path, host: Host<'_>) -> io::Result<Option<i32>> {
 		if let Some((launcher, dirs)) = hosted {
 			daemon.agents.carly_launcher = launcher;
 			daemon.agents.carly_dirs = Some(dirs);
+			daemon.agents.ai_override = Some(stencil_ai::AiConfig {
+				provider: stencil_ai::Provider::Legacy,
+				..Default::default()
+			});
 		}
 	}
 	// SQLite sessions stage their windows' files in the cache, where an
@@ -1161,6 +1165,8 @@ impl Daemon {
 				omp:                          None,
 				#[cfg(hosts)]
 				omp_launcher:                 crate::omp::command,
+				#[cfg(hosts)]
+				ai_override:                  None,
 				#[cfg(hosts)]
 				carlys:                       HashMap::new(),
 				#[cfg(hosts)]
@@ -4174,6 +4180,7 @@ impl Daemon {
 		));
 		// A host preference: this machine's own switch.
 		env.push(crate::settings::acp_var(&settings.agents));
+		env.push(crate::settings::acp_extra_var(&settings.agents));
 		// A native prompt's shell reports the variables the engine's segments
 		// read and follows its control file.
 		if spawn.prompt.is_some() {

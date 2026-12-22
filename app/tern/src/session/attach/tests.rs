@@ -436,6 +436,7 @@ fn stopping_the_daemon_spares_only_resting_panes() {
 		title:            String::new(),
 		followed:         false,
 		omp_session_file: None,
+		acp_session:      None,
 		quiet_ms:         0,
 		working:          false,
 		hibernated:       false,
@@ -479,7 +480,10 @@ fn stopping_the_daemon_spares_only_resting_panes() {
 	assert!(rests(&omp, Some(&omp_front)));
 	assert!(!rests(&PaneInfo { working: true, ..omp.clone() }, Some(&omp_front)));
 	assert!(!rests(&PaneInfo { quiet_ms: 0, ..omp.clone() }, Some(&omp_front)));
-	assert!(!rests(&PaneInfo { omp_session_file: None, ..omp }, Some(&omp_front)));
+	assert!(!rests(
+		&PaneInfo { omp_session_file: None, acp_session: None, ..omp },
+		Some(&omp_front)
+	));
 	let exited = PaneInfo { exited: Some(0), ..zsh };
 	assert!(rests(&exited, None), "an ended pane loses nothing");
 }
@@ -517,6 +521,7 @@ fn a_move_buffered_before_an_outage_gives_way_to_the_inspection_after_it() {
 			title: String::new(),
 			followed: false,
 			omp_session_file: None,
+			acp_session: None,
 			quiet_ms: 0,
 			working: false,
 			hibernated: false,

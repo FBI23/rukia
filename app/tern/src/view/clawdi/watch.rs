@@ -542,7 +542,7 @@ fn name(pane: &Pane) -> String {
 	match Program::of(pane) {
 		Program::Hermes => "Hermes",
 		Program::Omp => "omp",
-		program @ (Program::Claude | Program::Codex) => program.label(),
+		program if program.is_agent_cli() && program != Program::Agent => program.label(),
 		_ => return tr!("widgets.clawdi_watch.your_agent").into_owned(),
 	}
 	.to_owned()

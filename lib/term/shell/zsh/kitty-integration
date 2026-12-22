@@ -558,6 +558,11 @@ if [[ -n ${TERN_ACP-} ]]; then
 		(( $+functions[$_ksi_cli] || $+aliases[$_ksi_cli] )) ||
 			functions[$_ksi_cli]="_ksi_acp $_ksi_cli \"\$@\""
 	done
+	for _ksi_cli in ${(z)TERN_ACP_CLIS-}; do
+		[[ $_ksi_cli =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || continue
+		(( $+functions[$_ksi_cli] || $+aliases[$_ksi_cli] )) ||
+			functions[$_ksi_cli]="_ksi_acp $_ksi_cli \"\$@\""
+	done
 	'builtin' 'unset' '_ksi_cli'
 fi
 

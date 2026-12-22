@@ -57,6 +57,42 @@ pub fn acp_var(agents: &agents::AgentSettings) -> (String, String) {
 	(String::from(ACP_ENV), String::from(value))
 }
 
+/// Pane environment variable listing space-separated custom CLI names that
+/// shell integrations wrap as `tern acp --typed=<cli>`.
+pub const ACP_EXTRA_ENV: &str = "TERN_ACP_CLIS";
+
+/// Validated custom typed CLI names from `agents`, empty when `auto_acp` is
+/// explicitly disabled.
+pub fn acp_extra_var(agents: &agents::AgentSettings) -> (String, String) {
+	if agents.auto_acp == Some(false) {
+		return (String::from(ACP_EXTRA_ENV), String::new());
+	}
+	let mut seen = Vec::new();
+	for custom in &agents.custom {
+		if !custom.typed {
+			continue;
+		}
+		let raw = custom
+			.cli
+			.as_deref()
+			.map(str::trim)
+			.filter(|s| !s.is_empty())
+			.unwrap_or_else(|| custom.id.trim());
+		let valid = raw
+			.chars()
+			.next()
+			.is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+			&& raw
+				.chars()
+				.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+		let builtin = matches!(raw, "claude" | "codex" | "copilot" | "agy" | "vibe");
+		if valid && !builtin && !seen.iter().any(|s: &String| s == raw) {
+			seen.push(raw.to_owned());
+		}
+	}
+	(String::from(ACP_EXTRA_ENV), seen.join(" "))
+}
+
 /// Environment variables for a new pane: [`EXE_ENV`], [`LENSES_ENV`] and
 /// [`COMPLETE_ENV`].
 ///
@@ -415,4 +451,38 @@ pub fn start_folder_in(text: &str, home: &Path) -> PathBuf {
 	}
 	tracing::warn!(start_folder = text, "the start folder is not a folder: starting at home");
 	home.to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn acp_extra_var_filters_unsafe_names_builtins_and_respects_auto_acp_off() {
+		use super::agents::{AgentSettings, CustomAgent};
+		let custom = |id: &str, cli: Option<&str>, typed: bool| CustomAgent {
+			id: id.into(),
+			name: id.into(),
+			command: id.into(),
+			args: Vec::new(),
+			env: std::collections::BTreeMap::new(),
+			cli: cli.map(str::to_owned),
+			typed,
+		};
+		let mut agents = AgentSettings::default();
+		agents.custom = vec![
+			custom("goose", None, true),
+			custom("my-agent", Some("mycli"), true),
+			custom("bad", Some("evil;rm"), true),
+			custom("claude", None, true),
+			custom("ignored", Some("unwrapped"), false),
+			custom("dup", Some("goose"), true),
+		];
+		assert_eq!(
+			acp_extra_var(&agents),
+			(String::from(ACP_EXTRA_ENV), String::from("goose mycli"))
+		);
+		agents.auto_acp = Some(false);
+		assert_eq!(acp_extra_var(&agents), (String::from(ACP_EXTRA_ENV), String::new()));
+	}
 }

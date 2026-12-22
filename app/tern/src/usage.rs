@@ -988,21 +988,23 @@ mod fetcher {
 			Self { wake, run: None }
 		}
 
-		/// Starts a run once the previous outcome has been taken; `fresh`
-		/// drops omp's cached reports first (`omp usage invalidate`).
-		pub fn fetch(&mut self, fresh: bool) {
+		/// Starts a run once the previous outcome has been taken; uses
+		/// `custom_command` when non-empty, else `omp usage --json` when
+		/// installed, else returns an empty report cleanly.
+		pub fn fetch(&mut self, fresh: bool, custom_command: &str) {
 			if self.busy() {
 				return;
 			}
 			let (tx, rx) = flume::bounded(1);
 			let failed = tx.clone();
 			let wake = self.wake.clone();
+			let custom = custom_command.trim().to_owned();
 			let started = Builder::new("tern-usage", Qos::Utility).spawn(move || {
-				let _ = tx.send(run(fresh));
+				let _ = tx.send(run(fresh, &custom));
 				wake.wake();
 			});
 			if let Err(error) = started {
-				tracing::warn!(%error, "cannot start a thread for omp usage");
+				tracing::warn!(%error, "cannot start a thread for usage");
 				let _ = failed.send(Err(stencil_i18n::tr!("cli.usage.can_t_run_omp").into_owned()));
 				self.wake.wake();
 			}
@@ -1030,9 +1032,41 @@ mod fetcher {
 		}
 	}
 
-	/// One run: `omp usage invalidate` first when `fresh`, then `omp usage
-	/// --json`, read.
-	fn run(fresh: bool) -> Outcome {
+	/// One run: `custom_command` when configured, else `omp usage --json`
+	/// when `omp` is installed, else an empty report cleanly.
+	pub(super) fn run(fresh: bool, custom_command: &str) -> Outcome {
+		if !custom_command.is_empty() {
+			let mut command = if cfg!(windows) {
+				let mut cmd = std::process::Command::new("cmd");
+				cmd.args(["/C", custom_command]);
+				cmd
+			} else {
+				let mut cmd = std::process::Command::new("sh");
+				cmd.args(["-c", custom_command]);
+				cmd
+			};
+			let out = command
+				.stdin(Stdio::null())
+				.stdout(Stdio::piped())
+				.stderr(Stdio::piped())
+				.output()
+				.map_err(|e| format!("cannot run usage command: {e}"))?;
+			if !out.status.success() {
+				let err = String::from_utf8_lossy(&out.stderr);
+				let first = err
+					.lines()
+					.find(|l| !l.trim().is_empty())
+					.unwrap_or("failed");
+				return Err(format!("usage command failed: {first}"));
+			}
+			return parse(&out.stdout).map_err(|error| {
+				tracing::warn!(%error, "custom usage report does not read");
+				String::from("usage report didn't read")
+			});
+		}
+		if crate::omp::command().is_none() {
+			return Ok(Report::default());
+		}
 		if fresh {
 			// A stale report still beats none.
 			let _ = output(&["usage", "invalidate"]);
@@ -1551,5 +1585,15 @@ mod tests {
 		assert_eq!(left(19 * 86_400 + 59 * 60), "19d");
 		assert_eq!(left(2 * 86_400 + 5 * 3_600), "2d5h");
 		assert_eq!(left(4 * 86_400 + 3 * 3_600 + 59 * 60), "4d3h");
+	}
+
+	#[cfg(all(desktop, unix))]
+	#[test]
+	fn custom_usage_command_feeds_report() {
+		let cmd = r#"printf '{"reports":[{"provider":"custom","limits":[{"scope":{"provider":"custom","windowId":"5h"},"window":{"id":"5h","label":"5h"},"amount":{"usedFraction":0.25},"status":"ok"}]}]}'"#;
+		let report = fetcher::run(false, cmd).expect("custom usage report");
+		let p = report.provider("custom").expect("custom provider");
+		assert_eq!(p.windows.len(), 1);
+		assert!((p.windows[0].used - 0.25).abs() < 1e-4);
 	}
 }

@@ -1223,6 +1223,18 @@ impl Daemon {
 					.omp
 					.get_or_insert_with(|| stencil_git::omp::Omp::new(launcher))
 					.clone();
+				let ai_cfg = self.agents.ai_override.clone().unwrap_or_else(|| {
+					self
+						.agents
+						.carly_dirs
+						.as_ref()
+						.and_then(|d| d.workspace.parent())
+						.map_or_else(
+							|| crate::settings::Settings::load().ai_config(true),
+							|cfg_dir| crate::settings::Settings::load_from(cfg_dir).ai_config(true),
+						)
+				});
+				let cwd = crate::session::home_dir();
 				let Some(client) = self.clients.get_mut(&from) else {
 					return;
 				};
@@ -1241,9 +1253,20 @@ impl Daemon {
 				let posted =
 					stencil_thread::Builder::new("tern-daemon-omp-post", stencil_thread::Qos::User)
 						.spawn(move || {
-							let result = omp
-								.post(&path, &body, Duration::from_millis(timeout_ms))
-								.map_err(OmpFailure::from);
+							let timeout = Duration::from_millis(timeout_ms);
+							let env = |key: &str| std::env::var(key).ok();
+							let path_env = std::env::var_os("PATH").unwrap_or_default();
+							let dirs = stencil_acp::Dirs::current();
+							let result = match ai_cfg.resolve(&env, &path_env, dirs.as_ref()) {
+								Ok(stencil_ai::ResolvedBackend::Legacy) => {
+									omp.post(&path, &body, timeout).map_err(OmpFailure::from)
+								},
+								Ok(_) => stencil_git::gateway::dispatch_post(
+									&ai_cfg, None, &cwd, &path, &body, timeout,
+								)
+								.map_err(OmpFailure::Exited),
+								Err(err) => Err(OmpFailure::Exited(err.to_string())),
+							};
 							let connected = running.end();
 							if thread_posts.answers(ticket) && connected {
 								send_omp(&tx, id, &OmpReply::Posted { ticket, result });

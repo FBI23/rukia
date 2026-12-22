@@ -981,8 +981,28 @@ fn omp_is_offered_once_by_what_the_login_path_runs() {
 	assert!(!global::any_on(&path(&[&empty]), OMP.exe));
 	assert!(global::any_on(&path(&[&empty, &bun]), OMP.exe), "the checkout's omp counts");
 
-	// Claimed: recorded before the window shows it, and never again.
-	let root = Root::at(&OMP, base.join("tern/omp"), &base);
+	// OMP itself is no longer auto-offered unasked.
+	let omp_root = Root::at(&OMP, base.join("tern/omp-unoffered"), &base);
+	assert_eq!(claim_offer(&omp_root, Some(false), None), None);
+	assert_eq!(claim_offer(&omp_root, Some(true), Some(&found(Origin::Mise))), None);
+
+	// Claimed on an opted-in tool: recorded before the window shows it, and
+	// never again.
+	static OFFERED_TOOL: Tool = Tool {
+		name:         "offered-test",
+		title:        "offered-test",
+		exe:          if cfg!(windows) { "omp.exe" } else { "omp" },
+		manager_json: true,
+		after_update: None,
+		floor:        signed::OMP_FLOOR,
+		kind:         Kind::Command(Command {
+			version_args: &["--version"],
+			version_in:   crate::omp::version_in,
+			installer:    true,
+			offered:      true,
+		}),
+	};
+	let root = Root::at(&OFFERED_TOOL, base.join("tern/omp"), &base);
 	let mise = found(Origin::Mise);
 	assert_eq!(claim_offer(&root, Some(true), Some(&mise)), Some(OfferKind::Takeover(Source::Mise)));
 	assert!(root.load().offered);
@@ -1000,8 +1020,22 @@ fn omp_is_offered_once_by_what_the_login_path_runs() {
 
 #[test]
 fn a_window_reports_the_offer_once_when_it_claims_it() {
+	static OFFERED_TOOL: Tool = Tool {
+		name:         "offered-window-test",
+		title:        "offered-window-test",
+		exe:          if cfg!(windows) { "omp.exe" } else { "omp" },
+		manager_json: true,
+		after_update: None,
+		floor:        signed::OMP_FLOOR,
+		kind:         Kind::Command(Command {
+			version_args: &["--version"],
+			version_in:   crate::omp::version_in,
+			installer:    true,
+			offered:      true,
+		}),
+	};
 	let tmp = tempfile::tempdir().expect("tmp");
-	let root = Root::at(&OMP, tmp.path().join("omp"), tmp.path());
+	let root = Root::at(&OFFERED_TOOL, tmp.path().join("omp"), tmp.path());
 	let start = |root: &Root| {
 		let (jobs, rx) = flume::unbounded::<Job>();
 		let (tx, events) = flume::unbounded();

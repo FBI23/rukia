@@ -38,7 +38,7 @@ use super::{At, TernPrefsModel};
 use crate::settings::agents::{CustomAgent, McpServer};
 use crate::{
 	settings::{
-		AgentPlacement, DEFAULT_AGENT, MAX_HIBERNATE_IDLE_MINUTES, MAX_HIBERNATE_RSS_MB,
+		AUTO_AGENT, AgentPlacement, DEFAULT_AGENT, MAX_HIBERNATE_IDLE_MINUTES, MAX_HIBERNATE_RSS_MB,
 		THOUGHT_LINES_RANGE,
 		agents::{AgentSettings, McpTransport},
 	},
@@ -56,8 +56,10 @@ fn host_agents(model: &mut TernPrefsModel) -> &mut AgentSettings {
 /// Builds the page.
 pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	default(doc, prefs, model);
-	chat(doc, prefs, model);
 	#[cfg(desktop)]
+	ai_backend(doc, prefs, model);
+	chat(doc, prefs, model);
+	#[cfg(all(desktop, feature = "live-audio"))]
 	live_voice(doc, prefs, model);
 	notifications(doc, prefs, model);
 	hibernation(doc, prefs, model);
@@ -96,20 +98,24 @@ pub fn discrete(settings: &AgentSettings) -> AgentSettings {
 		custom: settings
 			.custom
 			.iter()
-			.map(|_| crate::settings::agents::CustomAgent {
+			.map(|a| crate::settings::agents::CustomAgent {
 				id:      String::new(),
 				name:    String::new(),
 				command: String::new(),
 				args:    Vec::new(),
 				env:     BTreeMap::new(),
+				cli:     None,
+				typed:   a.typed,
 			})
 			.collect(),
 		..settings.clone()
 	}
 }
 
-/// The agent choices: (name, command it writes, sub), omp first.
+/// The agent choices: (name, command it writes, sub), Auto and available ACP
+/// agents first, `omp` only when installed or explicitly configured.
 fn choices(model: &TernPrefsModel) -> Vec<(String, String, String)> {
+	let current = model.settings.agent_command.trim();
 	#[cfg(desktop)]
 	let (omp, found): (bool, Vec<(String, String, String)>) = (
 		model.agents_omp,
@@ -120,20 +126,26 @@ fn choices(model: &TernPrefsModel) -> Vec<(String, String, String)> {
 			.map(|agent| (agent.name.clone(), crate::agents::acp_command(&agent.id), String::new()))
 			.collect(),
 	);
-	// No catalog on the web and iOS: omp alone.
 	#[cfg(not(desktop))]
 	let (omp, found) = {
 		let _ = model;
-		(true, Vec::new())
+		(false, Vec::new())
 	};
-	let sub = if omp {
-		String::new()
-	} else {
-		stencil_i18n::tr!("prefs.agents.not_found").into_owned()
-	};
-	std::iter::once((String::from("omp"), String::from(DEFAULT_AGENT), sub))
-		.chain(found)
-		.collect()
+	let mut out = vec![(
+		stencil_i18n::tr!("prefs.agents.auto_agent").into_owned(),
+		String::from(AUTO_AGENT),
+		String::new(),
+	)];
+	out.extend(found);
+	if omp || current == DEFAULT_AGENT {
+		let sub = if omp {
+			String::new()
+		} else {
+			stencil_i18n::tr!("prefs.agents.not_found").into_owned()
+		};
+		out.push((String::from("omp"), String::from(DEFAULT_AGENT), sub));
+	}
+	out
 }
 
 /// The choice `command` is, if any.
@@ -244,11 +256,84 @@ fn default(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	);
 }
 
+/// Shared AI backend settings powering Git AI, `?` Ask, Inline AI, and Carly.
+#[cfg(desktop)]
+fn ai_backend(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
+	let sec = section(doc, prefs, &stencil_i18n::tr!("prefs.agents.ai_backend"));
+	let auto = stencil_i18n::tr!("prefs.agents.ai_provider_auto");
+	let acp = stencil_i18n::tr!("prefs.agents.ai_provider_acp");
+	let anthropic = stencil_i18n::tr!("prefs.agents.ai_provider_anthropic");
+	let openai = stencil_i18n::tr!("prefs.agents.ai_provider_openai");
+	let omp = stencil_i18n::tr!("prefs.agents.ai_provider_omp");
+	let options: Vec<(String, &str)> = vec![
+		(String::from("auto"), &auto),
+		(String::from("acp"), &acp),
+		(String::from("anthropic"), &anthropic),
+		(String::from("openai-compat"), &openai),
+		(String::from("legacy"), &omp),
+	];
+	super::databases::select(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.agents.ai_provider"),
+		&stencil_i18n::tr!("prefs.agents.ai_provider_desc"),
+		&options,
+		|s| s.ai.provider.clone(),
+		|s, v| s.ai.provider = v,
+	);
+	text(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.agents.ai_model"),
+		&stencil_i18n::tr!("prefs.agents.ai_model_desc"),
+		"default",
+		|s| s.ai.model.clone(),
+		|s, v| v.trim().clone_into(&mut s.ai.model),
+	);
+	text(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.agents.ai_base_url"),
+		&stencil_i18n::tr!("prefs.agents.ai_base_url_desc"),
+		"https://api.openai.com/v1",
+		|s| s.ai.base_url.clone(),
+		|s, v| v.trim().clone_into(&mut s.ai.base_url),
+	);
+	text(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.agents.ai_api_key_env"),
+		&stencil_i18n::tr!("prefs.agents.ai_api_key_env_desc"),
+		"OPENAI_API_KEY",
+		|s| s.ai.api_key_env.clone(),
+		|s, v| v.trim().clone_into(&mut s.ai.api_key_env),
+	);
+	text(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.agents.ai_acp_agent"),
+		&stencil_i18n::tr!("prefs.agents.ai_acp_agent_desc"),
+		"claude",
+		|s| s.ai.acp_agent.clone(),
+		|s, v| v.trim().clone_into(&mut s.ai.acp_agent),
+	);
+}
+
 /// Live voice: the microphone and speaker this window hosts an omp's
 /// `/live` voice with, for an omp on another machine
 /// ([`crate::live_audio`]): this machine's devices, saved by id, the system
 /// default first. A saved device not plugged in stays listed by its id.
-#[cfg(desktop)]
+#[cfg(all(desktop, feature = "live-audio"))]
 fn live_voice(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	let sec = section(doc, prefs, &stencil_i18n::tr!("prefs.agents.live_voice"));
 	let options = |devices: omp_voice::VoiceResult<Vec<omp_voice::device::AudioDevice>>,
@@ -829,6 +914,8 @@ fn custom_list(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel
 					command: String::new(),
 					args: Vec::new(),
 					env: BTreeMap::new(),
+					cli: None,
+					typed: false,
 				});
 			});
 			kit::refresh(doc, prefs);
@@ -918,6 +1005,23 @@ fn custom_list(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel
 		let claims = Rc::clone(&claims);
 		own_tools_switch(doc, prefs, btns, &label_name, on, move |agents| {
 			claims.borrow_mut().flip(agents, i)
+		});
+		let typed_on = agent.typed;
+		let typed_label = stencil_i18n::tr!("prefs.agents.typed_wrap", name = label_name.as_ref());
+		let sw = doc.mount_component::<Switch>(
+			btns,
+			Switch::default().checked(typed_on).aria_label(typed_label),
+		);
+		doc.on_action::<SwitchAction>(sw, move |doc, SwitchAction::Changed(now)| {
+			super::with_model(doc, prefs, |m| {
+				if let Some(a) = host_agents(m).custom.get_mut(i) {
+					a.typed = *now;
+				}
+			});
+			doc.toggle_class(sw, "on", *now);
+			doc.set_attr(sw, "aria-checked", now.to_string());
+			kit::save_with::<TernPrefsModel>(doc, prefs, At::Host);
+			true
 		});
 		doc.set_input_value(name, &agent.name);
 		doc.set_input_value(id, &agent.id);
@@ -1488,6 +1592,8 @@ mod tests {
 			command: String::from("mine-acp"),
 			args:    Vec::new(),
 			env:     BTreeMap::new(),
+			cli:     None,
+			typed:   false,
 		}
 	}
 

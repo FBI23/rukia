@@ -227,7 +227,11 @@ fn wrapping_focus_lands_on_the_pane_nearest_the_caret_when_edges_are_uneven() {
 
 #[test]
 fn new_tabs_and_splits_open_the_chosen_kind_and_explicit_blocks_keep_theirs() {
-	let settings = Settings { new_blocks: crate::settings::NewBlocks::Agent, ..Settings::default() };
+	let settings = Settings {
+		new_blocks: crate::settings::NewBlocks::Agent,
+		agent_command: String::from(crate::settings::DEFAULT_AGENT),
+		..Settings::default()
+	};
 	let mut s = Session::new(settings, PathBuf::from("/tmp"), true);
 	let command = |s: &Session| s.focused().and_then(|p| p.agent.command.clone());
 	let agent = Some(String::from(crate::settings::DEFAULT_AGENT));
@@ -238,7 +242,8 @@ fn new_tabs_and_splits_open_the_chosen_kind_and_explicit_blocks_keep_theirs() {
 	assert_eq!(command(&s), agent);
 	s.new_block(BlockKind::Shell);
 	assert_eq!(command(&s), None, "New shell block ignores the setting");
-	// A blank agent command leaves new tabs to the shell.
+	// A blank agent command leaves new tabs to the shell when no agent is
+	// detected.
 	s.settings.agent_command = String::from("  ");
 	s.new_tab();
 	assert_eq!(command(&s), None);
@@ -361,7 +366,11 @@ fn stay_holds_presses_on_other_sessions_tabs_only() {
 
 /// A shell session whose agent blocks open by `placement`.
 fn placing(placement: AgentPlacement) -> Session {
-	let settings = Settings { agent_placement: placement, ..Settings::default() };
+	let settings = Settings {
+		agent_placement: placement,
+		agent_command: String::from(crate::settings::DEFAULT_AGENT),
+		..Settings::default()
+	};
 	Session::new(settings, PathBuf::from("/tmp"), true)
 }
 

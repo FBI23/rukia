@@ -5445,6 +5445,18 @@ vi = "{file}\n\nMột liên kết được mở bên ngoài Tern yêu cầu ch�
 zh-Hans = "{file}\n\n从 Tern 外部打开的链接请求使用此文件运行 omp --resume。请仅恢复你预期的会话。"
 zh-Hant = "{file}\n\n從 Tern 外部開啟的連結請求使用此檔案執行 omp --resume。請僅恢復你預期的工作階段。"
 
+[stage.ask.resume_acp_session]
+en = "Resume agent session?"
+
+[stage.ask.resume_this_acp_session_in_a_new]
+en = "Resume this {agent} session in a new tab on {on}?"
+
+[stage.session_link.unknown_agent]
+en = "Unknown agent"
+
+[stage.session_link.unknown_agent_detail]
+en = "{agent} is not configured on this machine."
+
 [stage.ask.resume_omp_session]
 en = "Resume omp session?"
 ar = "هل تريد استئناف جلسة omp؟"

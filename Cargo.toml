@@ -27,6 +27,7 @@ license = "MIT"
 [workspace.dependencies]
 # Workspace crates.
 stencil-acp = { path = "lib/acp" }
+stencil-ai = { path = "lib/ai" }
 stencil-archive = { path = "lib/archive" }
 stencil-ast = { path = "lib/ast" }
 stencil-av = { path = "lib/av" }

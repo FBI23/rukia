@@ -41,6 +41,8 @@ xutf.workspace = true
 stencil-cfg.workspace = true
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))'.dependencies]
+stencil-acp.workspace = true
+stencil-ai.workspace = true
 stencil-os.workspace = true
 stencil-files.workspace = true
 sha2.workspace = true

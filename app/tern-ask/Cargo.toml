@@ -9,7 +9,10 @@ license.workspace = true
 
 [dependencies]
 flume.workspace = true
+parking_lot.workspace = true
 serde_json.workspace = true
+stencil-acp.workspace = true
+stencil-ai.workspace = true
 tern-docs.workspace = true
 stencil-i18n.workspace = true
 stencil-thread.workspace = true

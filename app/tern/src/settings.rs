@@ -28,10 +28,10 @@ pub use layout::{
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 pub use shell::{
-	ACP_ENV, AgentPlacement, BlockKind, COMPLETE_ENV, ENV_CAPTURE_ENV, EXE_ENV, FocusEdge,
-	LENSES_ENV, MiddlePaste, NewBlocks, PasteSettings, Permission, PointerShape, Scrollbar,
-	SplitDir, TabDir, acp_var, localized_prompt_style_label, pane_vars, prompt_segment_names,
-	prompt_style_label, start_folder_in,
+	ACP_ENV, ACP_EXTRA_ENV, AgentPlacement, BlockKind, COMPLETE_ENV, ENV_CAPTURE_ENV, EXE_ENV,
+	FocusEdge, LENSES_ENV, MiddlePaste, NewBlocks, PasteSettings, Permission, PointerShape,
+	Scrollbar, SplitDir, TabDir, acp_extra_var, acp_var, localized_prompt_style_label, pane_vars,
+	prompt_segment_names, prompt_style_label, start_folder_in,
 };
 use stencil_i18n::LanguagePref;
 use stencil_kit::cell::CellAdjust;
@@ -72,6 +72,10 @@ pub const WEIGHT_RANGE: (u16, u16) = (100, 900);
 
 /// What agent blocks run by default.
 pub const DEFAULT_AGENT: &str = "omp";
+
+/// Sentinel [`Settings::agent_command`] value meaning "pick the first
+/// available ACP agent, or `omp` if installed".
+pub const AUTO_AGENT: &str = "auto";
 
 /// The default background opacity (%): the baked profile's
 /// `background-opacity = 0.6` ([`crate::profile`]).
@@ -646,8 +650,12 @@ pub struct Settings {
 	/// editors: `--code-font`) as typed (Settings › Appearance › Code
 	/// font); empty uses the built-in faces.
 	pub code_font:               String,
-	/// What an agent block runs, through the login shell (`omp`).
-	pub agent_command:           String = String::from(DEFAULT_AGENT),
+	/// What an agent block runs, through the login shell; `"auto"` (or empty)
+	/// picks the first available ACP agent (or `omp` if installed).
+	pub agent_command:           String = String::from(AUTO_AGENT),
+	/// Optional command outputting usage quota JSON in the widget report
+	/// schema; empty uses ACP quotas (and `omp usage --json` if installed).
+	pub usage_command:           String,
 	/// The microphone this window hosts an omp's `/live` voice with, for an
 	/// omp on another machine (Settings › Agents › Live voice ›
 	/// Microphone): a device id (`crate::live_audio`); empty uses the
@@ -1095,6 +1103,9 @@ pub struct Settings {
 	/// (Settings › Notebooks).
 	#[section]
 	pub notebook:                notebook::NotebookSettings,
+	/// Shared AI backend settings (Git AI, `?` Ask, Inline AI, Carly).
+	#[section]
+	pub ai:                      ai::AiSettings,
 	/// Carly, the assistant: her model, voice and heartbeat (Settings ›
 	/// Carly).
 	#[section]
@@ -1382,6 +1393,37 @@ pub enum AutoSave {
 }
 
 impl Settings {
+	/// Resolves the command a new agent block runs: an explicit
+	/// [`Self::agent_command`] first (when neither blank nor [`AUTO_AGENT`]),
+	/// else (on desktop) the first available ACP agent, else `omp` when
+	/// installed.
+	#[cfg(desktop)]
+	pub fn resolve_agent_command(&self, agents: &crate::agents::Agents) -> Option<String> {
+		let explicit = self.agent_command.trim();
+		if !explicit.is_empty() && !explicit.eq_ignore_ascii_case(AUTO_AGENT) {
+			return Some(explicit.to_owned());
+		}
+		if let Some(agent) = agents.list().iter().find(|a| a.available) {
+			return Some(crate::agents::acp_command(&agent.id));
+		}
+		agents.omp().then(|| String::from(DEFAULT_AGENT))
+	}
+
+	/// Resolves the shared AI backend configuration for this settings snapshot.
+	#[cfg(desktop)]
+	#[must_use]
+	pub fn ai_config(&self, fast: bool) -> stencil_ai::AiConfig {
+		self.ai.to_config(&self.agents.custom, fast)
+	}
+
+	/// Non-desktop resolution of [`Self::agent_command`].
+	#[cfg(not(desktop))]
+	pub fn resolve_agent_command_plain(&self) -> Option<String> {
+		let explicit = self.agent_command.trim();
+		(!explicit.is_empty() && !explicit.eq_ignore_ascii_case(AUTO_AGENT))
+			.then(|| explicit.to_owned())
+	}
+
 	/// Whose conventions keys are read by: this host's, or
 	/// [`Keyboard::Swapped`] with [`Settings::swap_ctrl_cmd`] on macOS.
 	pub const fn keyboard(&self) -> Keyboard {
@@ -2113,6 +2155,7 @@ impl HibernateSettings {
 }
 
 pub mod agents;
+pub mod ai;
 pub mod carly;
 #[cfg(desktop)]
 pub mod cloud;

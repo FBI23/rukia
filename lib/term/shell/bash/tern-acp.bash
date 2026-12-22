@@ -239,7 +239,15 @@ __tern_acp_resolve() {
 				rewrote=1
 				;;
 			*)
-				return 1
+				_tern_acp_extra=0
+				for _ksi_extra in ${TERN_ACP_CLIS-}; do
+					if [[ $cmd == "$_ksi_extra" ]]; then
+						cli=$cmd
+						_tern_acp_extra=1
+						break
+					fi
+				done
+				(( _tern_acp_extra )) || return 1
 				;;
 		esac
 		words=("${words[@]:1}")

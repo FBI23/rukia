@@ -1447,7 +1447,7 @@ impl Session {
 		super::web::offer_browsers(host, client, level);
 		// A desktop window hosts the live audio of another machine's panes
 		// ([`crate::live_audio`]); its own machine's share its devices.
-		#[cfg(desktop)]
+		#[cfg(all(desktop, feature = "live-audio"))]
 		if host != LOCAL && level >= crate::daemon::wire::LIVE_AUDIO_LEVEL {
 			client.offer_live_audio();
 		}

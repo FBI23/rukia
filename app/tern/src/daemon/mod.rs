@@ -763,7 +763,7 @@ pub mod sqlite;
 #[cfg(native)]
 mod state;
 #[cfg(desktop)]
-pub(crate) use state::{session_file, typed_resume};
+pub(crate) use state::{session_file, typed_resume, typed_resume_acp, valid_acp_agent};
 pub mod sync;
 #[cfg(native)]
 mod tmux;

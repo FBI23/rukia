@@ -14,6 +14,9 @@ pub(super) struct Agents {
 	/// Builds the gateway's omp command (the user's omp; tests stand one in).
 	#[cfg(hosts)]
 	pub(super) omp_launcher:   stencil_git::omp::Launcher,
+	/// Optional AI backend override used by tests injecting fake launchers.
+	#[cfg(hosts)]
+	pub(super) ai_override:    Option<stencil_ai::AiConfig>,
 	/// Hosted Carlys someone holds.
 	#[cfg(hosts)]
 	pub(super) carlys:         HashMap<CarlyKey, Hosted>,
@@ -322,21 +325,33 @@ impl Daemon {
 		} else {
 			key.1.as_str()
 		};
+		let mut ai = self.agents.ai_override.clone().unwrap_or_else(|| {
+			dirs.workspace.parent().map_or_else(
+				|| crate::settings::Settings::load().ai_config(false),
+				|config| crate::settings::Settings::load_from(config).ai_config(false),
+			)
+		});
+		if ai.provider == stencil_ai::Provider::Auto
+			&& std::env::var_os("TERN_CARLY_OMP").is_some_and(|v| !v.is_empty())
+		{
+			ai.provider = stencil_ai::Provider::Legacy;
+		}
 		let hosted = tern_carly::worker::Hosted {
-			launcher:  Arc::clone(&self.agents.carly_launcher),
+			launcher: Arc::clone(&self.agents.carly_launcher),
+			ai,
 			workspace: dirs.workspace.clone(),
-			state:     dirs
+			state: dirs
 				.cache
 				.join("hosted")
 				.join(actor_dir(&key.0))
 				.join(sanitized(name)),
-			schedule:  dirs.workspace.join("schedule.json"),
-			runs:      dirs.cache.join("runs.json"),
-			lease:     dirs
+			schedule: dirs.workspace.join("schedule.json"),
+			runs: dirs.cache.join("runs.json"),
+			lease: dirs
 				.cache
 				.join("owners")
 				.join(format!("{}.lock", sanitized(name))),
-			idle:      tern_carly::IDLE,
+			idle: tern_carly::IDLE,
 		};
 		let notes = Arc::clone(&self.notes);
 		let woken = key.clone();

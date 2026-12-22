@@ -245,6 +245,20 @@ pub(super) fn repos(settings: &GitSettings, ephemeral: bool) -> Repos {
 				.map(|dir| dir.join("git"))
 		};
 		repos.run_here(cache, crate::omp::command);
+		let omp_fallback = stencil_git::omp::Omp::new(crate::omp::command);
+		let cwd = crate::session::home_dir();
+		let wake = stencil_thread::Wake::Later(repos.waker().clone());
+		let gateway = stencil_git::gateway::AiGateway::new(
+			std::sync::Arc::new(|| crate::settings::Settings::load().ai_config(true)),
+			Some(std::sync::Arc::new(move |path, body, timeout| {
+				omp_fallback
+					.post(path, body, timeout)
+					.map_err(|e| e.to_string())
+			})),
+			cwd,
+			wake,
+		);
+		repos.set_gateway(super::hosts::LOCAL, Ok(Box::new(gateway)));
 	}
 	repos
 }

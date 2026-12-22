@@ -7620,6 +7620,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "stencil-ai"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol-schema",
+ "flume",
+ "getrandom 0.4.3",
+ "libc",
+ "parking_lot",
+ "regex",
+ "serde",
+ "serde_json",
+ "stencil-acp",
+ "stencil-encoding",
+ "stencil-filetype",
+ "stencil-os",
+ "stencil-thread",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "ureq",
+]
+
+[[package]]
 name = "stencil-archive"
 version = "0.1.0"
 dependencies = [
@@ -8258,6 +8282,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "stencil-acp",
+ "stencil-ai",
  "stencil-cfg",
  "stencil-color",
  "stencil-data",
@@ -9836,6 +9862,7 @@ dependencies = [
  "sha2 0.11.1",
  "smallvec",
  "stencil-acp",
+ "stencil-ai",
  "stencil-archive",
  "stencil-ast",
  "stencil-av",
@@ -9966,7 +9993,10 @@ name = "tern-ask"
 version = "0.1.0"
 dependencies = [
  "flume",
+ "parking_lot",
  "serde_json",
+ "stencil-acp",
+ "stencil-ai",
  "stencil-i18n",
  "stencil-thread",
  "tern-docs",
@@ -9984,6 +10014,8 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
+ "stencil-acp",
+ "stencil-ai",
  "stencil-cfg",
  "stencil-filetype",
  "stencil-i18n",

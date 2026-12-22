@@ -282,6 +282,8 @@ fn main() -> ExitCode {
 		Some("acp") => tern::acp::main(),
 		#[cfg(hosts)]
 		Some("ask") => tern::ask::main(),
+		#[cfg(desktop)]
+		Some("mcp-bridge") => mcp_bridge_main(),
 		#[cfg(hosts)]
 		Some("docs") => tern::docs::main(),
 		#[cfg(hosts)]
@@ -395,6 +397,9 @@ fn trace(command: Option<&str>) {
 		// file only.
 		Some("acp") => init(config("tern-acp").without_stderr()),
 		Some("ask") => init(config("tern-ask").without_stderr()),
+		// `mcp-bridge` speaks raw JSON-RPC over stdio: emit nothing to
+		// stdout/stderr.
+		Some("mcp-bridge") => {},
 		// A pane's sandbox launcher prints only its own messages on the pane;
 		// its siblings of every pane would share one log file. `tern plain`
 		// becomes the program it runs.
@@ -531,6 +536,7 @@ fn is_command_line(command: &str) -> bool {
 			| "cloud"
 			| "acp"
 			| "ask"
+			| "mcp-bridge"
 			| "sandbox"
 			| "plain"
 			| "tray"
@@ -547,6 +553,28 @@ fn is_command_line(command: &str) -> bool {
 			| "--help"
 	) || command == tern::crash::COMMAND
 		|| tern::daemon::cli::handles(command)
+}
+
+/// Hidden stdio <-> loopback TCP relay for ACP MCP host tools.
+#[cfg(desktop)]
+fn mcp_bridge_main() -> ExitCode {
+	let mut port: Option<u16> = None;
+	let mut args = std::env::args().skip(2);
+	while let Some(arg) = args.next() {
+		if arg == "--port" {
+			port = args.next().and_then(|v| v.parse().ok());
+		}
+	}
+	let token = std::env::var(stencil_ai::mcp_bridge::TOKEN_ENV)
+		.ok()
+		.filter(|t| !t.is_empty());
+	let (Some(port), Some(token)) = (port, token) else {
+		return ExitCode::from(2);
+	};
+	match stencil_ai::mcp_bridge::run_stdio_bridge(port, &token) {
+		Ok(()) => ExitCode::SUCCESS,
+		Err(_) => ExitCode::FAILURE,
+	}
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

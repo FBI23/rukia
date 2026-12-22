@@ -2091,31 +2091,35 @@ fn block_items(app: &Tern) -> Vec<Item> {
 	out
 }
 
-/// "New <name> block" for every agent that can start now: omp while it is
-/// installed, then each available ACP agent. The one agent blocks run
-/// (New agent block) shows its chord. Their commands are remembered for
-/// the choice.
+/// "New <name> block" for every agent that can start now: available ACP
+/// agents, omp while it is installed, and a custom configured agent command.
+/// The one agent blocks run (New agent block) shows its chord.
 #[cfg(desktop)]
 fn agent_items(app: &Tern) -> Vec<Item> {
 	let agents = &app.session.agents;
-	let omp = agents
-		.omp()
-		.then(|| ("omp", "omp", String::new(), String::from(crate::settings::DEFAULT_AGENT)));
 	let acp = agents.list().iter().filter(|a| a.available).map(|agent| {
 		let version = agent.version.clone().unwrap_or_default();
-		(&*agent.id, &*agent.name, version, crate::agents::acp_command(&agent.id))
+		(&*agent.id, agent.name.clone(), version, crate::agents::acp_command(&agent.id))
+	});
+	let omp = agents.omp().then(|| {
+		("omp", String::from("omp"), String::new(), String::from(crate::settings::DEFAULT_AGENT))
 	});
 	let default = app.session.settings.agent_command.trim();
+	let resolved = app
+		.session
+		.settings
+		.resolve_agent_command(agents)
+		.unwrap_or_default();
 	let mut commands = Vec::new();
 	let mut out = Vec::new();
-	for (id, name, version, command) in omp.into_iter().chain(acp) {
+	for (id, name, version, command) in acp.chain(omp) {
 		out.push(Item {
 			action: Action::AgentBlock(commands.len()),
 			group:  "Agents".into(),
 			icon:   crate::program::Program::named(id).icon().any(),
-			label:  stencil_i18n::tr!("core.palette.new_name_block", name = name),
+			label:  stencil_i18n::tr!("core.palette.new_name_block", name = name.as_str()),
 			sub:    version,
-			keys:   if command == default {
+			keys:   if command == resolved {
 				Command::NewAgentBlock.keys()
 			} else {
 				Vec::new()
@@ -2123,6 +2127,22 @@ fn agent_items(app: &Tern) -> Vec<Item> {
 			danger: false,
 		});
 		commands.push(command);
+	}
+	if !default.is_empty()
+		&& !default.eq_ignore_ascii_case(crate::settings::AUTO_AGENT)
+		&& !commands.iter().any(|c| c == default)
+	{
+		let program = crate::program::Program::of_line(default);
+		out.push(Item {
+			action: Action::AgentBlock(commands.len()),
+			group:  "Agents".into(),
+			icon:   program.icon().any(),
+			label:  stencil_i18n::tr!("core.palette.new_name_block", name = default),
+			sub:    String::new(),
+			keys:   Command::NewAgentBlock.keys(),
+			danger: false,
+		});
+		commands.push(default.to_owned());
 	}
 	app.palette.agent_blocks.replace(commands);
 	out
@@ -3857,5 +3877,27 @@ mod tests {
 		app.session.stage_host("me@devbox").expect("a host");
 		hosts::open_pick(&mut app, Pick::Disconnect);
 		assert_eq!(buttons(&mut app).len(), 0, "rows chosen to disconnect need no button");
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn default_auto_agent_never_adds_a_new_auto_block_row() {
+		let app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		let items = super::agent_items(&app);
+		assert!(
+			items
+				.iter()
+				.all(|i| !i.label.to_ascii_lowercase().contains("new auto block")),
+			"unexpected auto row: {:?}",
+			items.iter().map(|i| &i.label).collect::<Vec<_>>()
+		);
+		assert!(
+			!app
+				.palette
+				.agent_blocks
+				.borrow()
+				.iter()
+				.any(|c| c.eq_ignore_ascii_case(crate::settings::AUTO_AGENT))
+		);
 	}
 }

@@ -751,6 +751,40 @@ pub fn typed_resume(shell: Option<&str>, file: &str) -> Option<String> {
 	Some(line)
 }
 
+/// Validates an ACP agent identifier for use in session links and shell
+/// commands: non-empty ASCII alphanumeric, `.`, `_`, or `-`.
+#[cfg(hosts)]
+pub fn valid_acp_agent(agent: &str) -> bool {
+	!agent.is_empty()
+		&& agent
+			.chars()
+			.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// What login shell `shell` is typed to resume ACP session `(agent, session)`.
+///
+/// Validates both fields through [`valid_acp_agent`] and [`acp_session`] and
+/// quotes the `agent:session` argument for the target shell's [`Flavor`].
+#[cfg(hosts)]
+pub fn typed_resume_acp(shell: Option<&str>, agent: &str, session: &str) -> Option<String> {
+	if !valid_acp_agent(agent) || session.is_empty() || session.chars().any(char::is_control) {
+		return None;
+	}
+	let full = format!("{agent}:{session}");
+	let handle = Handle::Acp(acp_session(&full)?.to_owned());
+	let reopen = Reopen::Resume;
+	let flavor = match shell {
+		Some(shell) => Flavor::of(shell),
+		None => (!cfg!(windows)).then_some(Flavor::Posix),
+	};
+	let Some(shell) = flavor else {
+		return plain_in_every_shell(&full).then(|| format!("tern acp {} {full}", reopen.flag()));
+	};
+	let mut line = format!("{} {} ", handle.typed_prefix(shell), reopen.flag());
+	shell.quoted_into(handle.text(), &mut line);
+	Some(line)
+}
+
 /// Whether `file` is a path as hosts other than Windows write them: rooted
 /// at `/`, and no drive in a `file:` URL's form (`/C:/x`).
 #[cfg(hosts)]
@@ -1087,13 +1121,26 @@ pub(super) fn clean_resume_dir(dir: &Path) {
 
 /// What a restored login shell (its `args` run no command) is typed at its
 /// first prompt to run again `command`, the command line it was running:
-/// the line as it was, when [`restartable`]. `None` when `args` run a
-/// command (`-c`: [`rerun`] runs it again) or the line is not restartable.
-pub(super) fn typed_rerun(args: &[String], command: Option<&str>) -> Option<String> {
+/// the line as it was, when [`restartable_with`] matches `extra_agents`.
+/// `None` when `args` run a command (`-c`: [`rerun`] runs it again) or the
+/// line is not restartable.
+pub(super) fn typed_rerun_with(
+	args: &[String],
+	command: Option<&str>,
+	extra_agents: &[String],
+) -> Option<String> {
 	if args.iter().any(|a| a == "-c") {
 		return None;
 	}
-	command.filter(|line| restartable(line)).map(str::to_owned)
+	command
+		.filter(|line| restartable_with(line, extra_agents))
+		.map(str::to_owned)
+}
+
+#[cfg(test)]
+#[allow(dead_code, reason = "kept as convenience wrapper for unit tests")]
+pub(super) fn typed_rerun(args: &[String], command: Option<&str>) -> Option<String> {
+	typed_rerun_with(args, command, &[])
 }
 
 /// Whether shell command line `line` runs again safely in a restored pane:
@@ -1103,6 +1150,11 @@ pub(super) fn typed_rerun(args: &[String], command: Option<&str>) -> Option<Stri
 /// editor, a monitor, a pager, lazygit. Builds, servers and scripts are
 /// not: running them again unasked could repeat what they did.
 pub(super) fn restartable(line: &str) -> bool {
+	restartable_with(line, &[])
+}
+
+/// Like [`restartable`], also recognizing user-configured agent command names.
+pub(super) fn restartable_with(line: &str, extra_agents: &[String]) -> bool {
 	use crate::program::Program;
 	if line.trim().is_empty()
 		|| line.chars().any(|c| {
@@ -1114,6 +1166,12 @@ pub(super) fn restartable(line: &str) -> bool {
 		return false;
 	};
 	let name = name.to_lowercase();
+	if extra_agents
+		.iter()
+		.any(|agent| agent.trim().eq_ignore_ascii_case(&name))
+	{
+		return true;
+	}
 	match Program::named(&name) {
 		Program::Claude
 		| Program::Codex

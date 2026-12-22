@@ -343,7 +343,12 @@ def _ksi_setup(rc_file, ctx):
 	# through `tern acp`.
 	tern = str(env.get("TERN_ACP", ""))
 	if tern and shutil.which(tern):
-		for cli in ("claude", "codex", "copilot", "agy", "vibe"):
+		import re
+		extra_clis = [
+			c for c in str(env.get("TERN_ACP_CLIS", "")).split()
+			if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", c)
+		]
+		for cli in ("claude", "codex", "copilot", "agy", "vibe", *extra_clis):
 			if cli not in XSH.aliases:
 				XSH.aliases[cli] = [tern, "acp", f"--typed={cli}"]
 

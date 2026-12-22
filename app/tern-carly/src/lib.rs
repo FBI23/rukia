@@ -38,6 +38,8 @@ mod i18n;
 
 #[cfg(native)]
 pub mod agent;
+#[cfg(native)]
+pub mod backend;
 pub mod event;
 pub mod heartbeat;
 pub mod history;

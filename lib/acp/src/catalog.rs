@@ -272,22 +272,31 @@ pub fn detect(inputs: &Inputs<'_>) -> Vec<Agent> {
 
 /// The user's agent `custom`; available when its program resolves on `path`.
 fn custom_agent(custom: &Custom, path: &OsStr) -> Agent {
+	let cli = custom.typed.then(|| {
+		custom
+			.cli
+			.as_deref()
+			.map(str::trim)
+			.filter(|s| !s.is_empty())
+			.unwrap_or(&custom.id)
+			.to_owned()
+	});
 	Agent {
-		id:        custom.id.clone(),
-		name:      custom.name.clone(),
-		cli:       None,
-		cli_path:  None,
-		launch:    Launch::Command {
+		id: custom.id.clone(),
+		name: custom.name.clone(),
+		cli,
+		cli_path: None,
+		launch: Launch::Command {
 			program: custom.command.clone(),
 			args:    custom.args.clone(),
 			env:     custom.env.clone(),
 		},
-		source:    Source::Custom,
-		version:   None,
-		icon:      AgentIcon::None,
+		source: Source::Custom,
+		version: None,
+		icon: AgentIcon::None,
 		installed: None,
 		available: launch::resolve(&custom.command, path).is_some(),
-		typed:     false,
+		typed: custom.typed,
 	}
 }
 
@@ -324,6 +333,11 @@ pub struct Custom {
 	pub args:    Vec<String>,
 	/// Environment added on top of the process's.
 	pub env:     Vec<(String, String)>,
+	/// Optional CLI command name typed in a shell when `typed` is enabled.
+	pub cli:     Option<String>,
+	/// Whether typing `cli` (or `id`) in a shell opens this agent as an ACP
+	/// chat.
+	pub typed:   bool,
 }
 
 #[cfg(test)]
@@ -413,5 +427,43 @@ mod tests {
 		let spec = crate::launch::spec(&agent, &dirs, bin.as_os_str()).unwrap();
 		assert_eq!(spec.program, acp);
 		assert!(spec.args.is_empty());
+	}
+
+	#[test]
+	fn custom_agents_support_typed_auto_wrap_and_cli_alias() {
+		let root = tempfile::tempdir().unwrap();
+		let dirs = Dirs { agents: root.path().join("agents"), cache: root.path().join("cache") };
+		let custom = [
+			Custom {
+				id:      String::from("my-agent"),
+				name:    String::from("My Agent"),
+				command: String::from("my-agent-acp"),
+				args:    vec![String::from("--acp")],
+				env:     Vec::new(),
+				cli:     Some(String::from("mycli")),
+				typed:   true,
+			},
+			Custom {
+				id:      String::from("plain-agent"),
+				name:    String::from("Plain Agent"),
+				command: String::from("plain-acp"),
+				args:    Vec::new(),
+				env:     Vec::new(),
+				cli:     None,
+				typed:   false,
+			},
+		];
+		let agents = detect(&Inputs {
+			path:     OsStr::new(""),
+			dirs:     &dirs,
+			registry: None,
+			custom:   &custom,
+		});
+		let wrapped = agents.iter().find(|a| a.id == "my-agent").unwrap();
+		assert!(wrapped.typed);
+		assert_eq!(wrapped.cli.as_deref(), Some("mycli"));
+		let plain = agents.iter().find(|a| a.id == "plain-agent").unwrap();
+		assert!(!plain.typed);
+		assert_eq!(plain.cli, None);
 	}
 }

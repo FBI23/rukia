@@ -319,3 +319,40 @@ pub fn omp_tool(node: &Node) -> Option<&str> {
 		.filter(|_| props.omp_tool)
 		.map(|role| &role[OMP_TOOL_PREFIX.len()..])
 }
+
+/// The overlay prompt kind a node represents: its `overlayPart` prop
+/// (`"permission"`, `"ask"`, `"planReview"`), else the legacy dialect role.
+#[must_use]
+pub fn overlay(node: &Node) -> Option<&str> {
+	text(node, "overlayPart").or_else(|| {
+		let role = node.role()?;
+		if role.starts_with("omp.overlay.permission") {
+			Some("permission")
+		} else if role.starts_with("omp.overlay.ask") {
+			Some("ask")
+		} else if role.starts_with("omp.overlay.planReview") {
+			Some("planReview")
+		} else {
+			None
+		}
+	})
+}
+
+/// The overlay piece a node represents: its `actionPart` prop
+/// (`"question"`, `"input"`, `"check"`, `"options"`, `"option"`, `"actions"`,
+/// `"button"`), else the legacy dialect role.
+#[must_use]
+pub fn action_part(node: &Node) -> Option<&str> {
+	text(node, "actionPart").or_else(|| {
+		Some(match node.role()? {
+			"omp.ask.question" => "question",
+			"omp.ask.input" => "input",
+			"omp.ask.check" => "check",
+			"omp.ask.options" => "options",
+			"omp.ask.option" => "option",
+			"omp.actions" => "actions",
+			"omp.btn" => "button",
+			_ => return None,
+		})
+	})
+}

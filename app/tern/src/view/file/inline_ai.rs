@@ -97,16 +97,43 @@ pub fn provider_label(settings: &Settings) -> String {
 			};
 		}
 		#[cfg(desktop)]
-		if crate::omp::command().is_some() {
-			return format!("Carly ({})", settings.carly.model());
+		{
+			let env = |k: &str| std::env::var(k).ok();
+			let path_env = std::env::var_os("PATH").unwrap_or_default();
+			let dirs = stencil_acp::Dirs::current();
+			return match settings
+				.ai_config(false)
+				.resolve(&env, &path_env, dirs.as_ref())
+			{
+				Ok(stencil_ai::ResolvedBackend::OpenAiCompat { model, .. }) => {
+					if model.is_empty() {
+						String::from("OpenAI-compatible")
+					} else {
+						model
+					}
+				},
+				Ok(stencil_ai::ResolvedBackend::Anthropic { model, .. }) => model,
+				Ok(stencil_ai::ResolvedBackend::Acp(agent)) => agent.name,
+				Ok(stencil_ai::ResolvedBackend::Legacy) => {
+					if crate::omp::command().is_some() {
+						format!("Carly ({})", settings.carly.model())
+					} else {
+						String::from("No provider")
+					}
+				},
+				Err(_) => String::from("Unconfigured"),
+			};
 		}
-		if std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.trim().is_empty()) {
-			return String::from("Anthropic");
+		#[cfg(not(desktop))]
+		{
+			if std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.trim().is_empty()) {
+				return String::from("Anthropic");
+			}
+			if std::env::var("OPENAI_API_KEY").is_ok_and(|k| !k.trim().is_empty()) {
+				return String::from("OpenAI");
+			}
+			String::from("No provider")
 		}
-		if std::env::var("OPENAI_API_KEY").is_ok_and(|k| !k.trim().is_empty()) {
-			return String::from("OpenAI");
-		}
-		String::from("No provider")
 	}
 	#[cfg(wasm)]
 	{
@@ -405,7 +432,7 @@ pub fn parse_ollama_ndjson(line: &str) -> Option<String> {
 mod native_stream {
 	use std::{
 		io::{BufRead as _, BufReader},
-		path::Path,
+		path::{Path, PathBuf},
 		sync::atomic::{AtomicBool, Ordering},
 		time::Duration,
 	};
@@ -460,73 +487,141 @@ mod native_stream {
 			);
 		}
 
-		// 2. Direct Anthropic SSE streaming if ANTHROPIC_API_KEY is set and omp
-		//    is absent.
-		// Prefer omp first when installed so Carly's user sign-ins & model roles
-		// apply seamlessly.
-		#[cfg(not(desktop))]
-		let _ = omp;
+		// 2. Shared `settings.ai` resolution (OpenAI-compat/Ollama, Anthropic,
+		//    ACP, or Legacy).
 		#[cfg(desktop)]
-		if let Some(omp) = omp {
-			let model = settings.carly.model();
-			let mut all_msgs = Vec::with_capacity(messages.len() + 1);
-			all_msgs.push(json!({ "role": "system", "content": system }));
-			all_msgs.extend(messages);
-			let body = json!({
-				"model": model,
-				"stream": false,
-				"messages": all_msgs,
-			});
-			let reply = omp
-				.post("/v1/chat/completions", &body, STREAM_TIMEOUT)
+		{
+			let env = |k: &str| std::env::var(k).ok();
+			let path_env = std::env::var_os("PATH").unwrap_or_default();
+			let dirs = stencil_acp::Dirs::current();
+			let resolved = settings
+				.ai_config(false)
+				.resolve(&env, &path_env, dirs.as_ref())
 				.map_err(|e| e.to_string())?;
-			if cancel.load(Ordering::Relaxed) {
-				return Ok(());
+			return match resolved {
+				stencil_ai::ResolvedBackend::OpenAiCompat { url, model, api_key } => {
+					let raw_base = settings.ai.base_url.trim();
+					let target_url =
+						if raw_base.ends_with("/api/chat") || raw_base.ends_with("/api/generate") {
+							raw_base.to_owned()
+						} else {
+							url
+						};
+					stream_openai_or_ollama(
+						&target_url,
+						&model,
+						api_key.as_deref(),
+						system,
+						&messages,
+						cancel,
+						on_chunk,
+					)
+				},
+				stencil_ai::ResolvedBackend::Anthropic { model, api_key, .. } => {
+					stream_anthropic(&api_key, &model, system, &messages, cancel, on_chunk)
+				},
+				stencil_ai::ResolvedBackend::Acp(agent) => {
+					let Some(dirs) = dirs else {
+						return Err(String::from("no state directory available for ACP agent"));
+					};
+					let cwd = path
+						.and_then(Path::parent)
+						.map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+					let mut session = stencil_ai::acp_runner::AcpSession::start(
+						&agent,
+						&dirs,
+						&path_env,
+						cwd,
+						None,
+						None,
+						stencil_ai::acp_runner::PermissionPolicy::DenyAll,
+						STREAM_TIMEOUT,
+					)
+					.map_err(|e| e.to_string())?;
+					let user_text = messages
+						.iter()
+						.filter_map(|m| m.get("content").and_then(Value::as_str))
+						.collect::<Vec<_>>()
+						.join("\n\n");
+					let prompt = format!("{system}\n\n{user_text}");
+					let res = session.prompt(&prompt, STREAM_TIMEOUT, cancel, &mut |ev| {
+						if let stencil_ai::TurnEvent::TextDelta(chunk) = ev {
+							on_chunk(chunk);
+						}
+					});
+					session.shutdown();
+					res.map(|_| ()).map_err(|e| e.to_string())
+				},
+				stencil_ai::ResolvedBackend::Legacy => {
+					let Some(omp) = omp else {
+						return Err(String::from(
+							"No AI provider configured. Set a base URL, API key, install an ACP agent, \
+							 or sign in with omp.",
+						));
+					};
+					let model = settings.carly.model();
+					let mut all_msgs = Vec::with_capacity(messages.len() + 1);
+					all_msgs.push(json!({ "role": "system", "content": system }));
+					all_msgs.extend(messages);
+					let body = json!({
+						"model": model,
+						"stream": false,
+						"messages": all_msgs,
+					});
+					let reply = omp
+						.post("/v1/chat/completions", &body, STREAM_TIMEOUT)
+						.map_err(|e| e.to_string())?;
+					if cancel.load(Ordering::Relaxed) {
+						return Ok(());
+					}
+					let text = reply
+						.pointer("/choices/0/message/content")
+						.and_then(Value::as_str)
+						.ok_or_else(|| String::from("AI returned an empty response"))?;
+					on_chunk(text.to_owned());
+					Ok(())
+				},
+			};
+		}
+
+		#[cfg(not(desktop))]
+		{
+			let _ = omp;
+			if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY")
+				&& !api_key.trim().is_empty()
+			{
+				return stream_anthropic(
+					&api_key,
+					"claude-sonnet-4-5",
+					system,
+					&messages,
+					cancel,
+					on_chunk,
+				);
 			}
-			let text = reply
-				.pointer("/choices/0/message/content")
-				.and_then(Value::as_str)
-				.ok_or_else(|| String::from("AI returned an empty response"))?;
-			on_chunk(text.to_owned());
-			return Ok(());
+			if let Ok(api_key) = std::env::var("OPENAI_API_KEY")
+				&& !api_key.trim().is_empty()
+			{
+				let base = std::env::var("OPENAI_BASE_URL")
+					.ok()
+					.filter(|s| !s.trim().is_empty())
+					.unwrap_or_else(|| String::from("https://api.openai.com/v1"));
+				let url = format!("{}/chat/completions", base.trim_end_matches('/'));
+				return stream_openai_or_ollama(
+					&url,
+					"gpt-4o-mini",
+					Some(&api_key),
+					system,
+					&messages,
+					cancel,
+					on_chunk,
+				);
+			}
+			Err(String::from(
+				"No AI provider configured. Set OPENAI_API_KEY / ANTHROPIC_API_KEY or configure an \
+				 endpoint in Settings › Files.",
+			))
 		}
-
-		if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY")
-			&& !api_key.trim().is_empty()
-		{
-			return stream_anthropic(
-				&api_key,
-				"claude-sonnet-4-20250514",
-				system,
-				&messages,
-				cancel,
-				on_chunk,
-			);
-		}
-
-		if let Ok(api_key) = std::env::var("OPENAI_API_KEY")
-			&& !api_key.trim().is_empty()
-		{
-			let base = std::env::var("OPENAI_BASE_URL")
-				.ok()
-				.filter(|s| !s.trim().is_empty())
-				.unwrap_or_else(|| String::from("https://api.openai.com/v1"));
-			let url = format!("{}/chat/completions", base.trim_end_matches('/'));
-			return stream_openai_or_ollama(
-				&url,
-				"gpt-4o-mini",
-				Some(&api_key),
-				system,
-				&messages,
-				cancel,
-				on_chunk,
-			);
-		}
-
-		Err(String::from(
-			"No AI provider configured. Sign in with omp, set OPENAI_API_KEY / ANTHROPIC_API_KEY, or \
-			 configure a custom endpoint in Settings › Files.",
-		))
 	}
 
 	fn stream_openai_or_ollama(
@@ -659,5 +754,20 @@ mod tests {
 			parse_ollama_ndjson(r#"{"message":{"role":"assistant","content":"return x;"}}"#),
 			Some(String::from("return x;"))
 		);
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn provider_label_reflects_configured_ai_backend() {
+		let mut s = Settings::default();
+		s.ai.provider = String::from("openai-compat");
+		s.ai.base_url = String::from("http://127.0.0.1:11434");
+		s.ai.model = String::from("qwen2.5-coder");
+		assert_eq!(provider_label(&s), "qwen2.5-coder");
+
+		s.ai.provider = String::from("acp");
+		s.ai.base_url.clear();
+		s.ai.acp_agent = String::from("definitely-missing-agent");
+		assert_eq!(provider_label(&s), "Unconfigured");
 	}
 }

@@ -40,6 +40,8 @@ pub mod fastforward;
 pub mod fixture;
 pub mod forge;
 pub mod formatting;
+#[cfg(desktop)]
+pub mod gateway;
 pub mod graph;
 mod i18n;
 #[cfg(desktop)]

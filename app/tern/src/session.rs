@@ -1510,13 +1510,14 @@ impl Session {
 	// ------------------------------------------------------------- panes
 
 	/// What a `kind` block runs through the login shell: `None` for a shell
-	/// (and for an agent while [`Settings::agent_command`] is blank).
+	/// (and for an agent when no command is configured or detected).
 	fn command(&self, kind: BlockKind) -> Option<String> {
 		match kind {
 			BlockKind::Shell => None,
-			BlockKind::Agent => Some(self.settings.agent_command.trim())
-				.filter(|c| !c.is_empty())
-				.map(str::to_owned),
+			#[cfg(desktop)]
+			BlockKind::Agent => self.settings.resolve_agent_command(&self.agents),
+			#[cfg(not(desktop))]
+			BlockKind::Agent => self.settings.resolve_agent_command_plain(),
 		}
 	}
 
@@ -1831,6 +1832,7 @@ impl Session {
 			self.settings.native_completion,
 		));
 		env.push(crate::settings::acp_var(&self.settings.agents));
+		env.push(crate::settings::acp_extra_var(&self.settings.agents));
 		let native = self.settings.prompt();
 		let expected = self.expected_shell_bar(native, hosts::host_of(id), cwd);
 		// A native prompt's bar is computed here, in the style shown now:
