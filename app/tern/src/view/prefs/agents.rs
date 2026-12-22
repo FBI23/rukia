@@ -132,7 +132,7 @@ fn choices(model: &TernPrefsModel) -> Vec<(String, String, String)> {
 		(false, Vec::new())
 	};
 	let mut out = vec![(
-		String::from("Auto (first available ACP agent)"),
+		stencil_i18n::tr!("prefs.agents.auto_agent").into_owned(),
 		String::from(AUTO_AGENT),
 		String::new(),
 	)];
@@ -259,25 +259,26 @@ fn default(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 /// Shared AI backend settings powering Git AI, `?` Ask, Inline AI, and Carly.
 #[cfg(desktop)]
 fn ai_backend(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
-	let sec = section(doc, prefs, "AI backend");
-	let providers: &[(&str, &str)] = &[
-		("auto", "Auto"),
-		("acp", "ACP agent"),
-		("anthropic", "Anthropic"),
-		("openai-compat", "OpenAI-compatible"),
-		("legacy", "omp"),
+	let sec = section(doc, prefs, &stencil_i18n::tr!("prefs.agents.ai_backend"));
+	let auto = stencil_i18n::tr!("prefs.agents.ai_provider_auto");
+	let acp = stencil_i18n::tr!("prefs.agents.ai_provider_acp");
+	let anthropic = stencil_i18n::tr!("prefs.agents.ai_provider_anthropic");
+	let openai = stencil_i18n::tr!("prefs.agents.ai_provider_openai");
+	let omp = stencil_i18n::tr!("prefs.agents.ai_provider_omp");
+	let options: Vec<(String, &str)> = vec![
+		(String::from("auto"), &auto),
+		(String::from("acp"), &acp),
+		(String::from("anthropic"), &anthropic),
+		(String::from("openai-compat"), &openai),
+		(String::from("legacy"), &omp),
 	];
-	let options: Vec<(String, &str)> = providers
-		.iter()
-		.map(|(k, v)| ((*k).to_owned(), *v))
-		.collect();
 	super::databases::select(
 		doc,
 		prefs,
 		model,
 		sec,
-		"Provider",
-		"Backend used for Git AI, prompt ?, Inline AI, and Carly.",
+		&stencil_i18n::tr!("prefs.agents.ai_provider"),
+		&stencil_i18n::tr!("prefs.agents.ai_provider_desc"),
 		&options,
 		|s| s.ai.provider.clone(),
 		|s, v| s.ai.provider = v,
@@ -287,8 +288,8 @@ fn ai_backend(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel)
 		prefs,
 		model,
 		sec,
-		"Model",
-		"Optional model id; leave blank for the provider default.",
+		&stencil_i18n::tr!("prefs.agents.ai_model"),
+		&stencil_i18n::tr!("prefs.agents.ai_model_desc"),
 		"default",
 		|s| s.ai.model.clone(),
 		|s, v| v.trim().clone_into(&mut s.ai.model),
@@ -298,8 +299,8 @@ fn ai_backend(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel)
 		prefs,
 		model,
 		sec,
-		"Base URL",
-		"Endpoint for OpenAI-compatible or Ollama servers.",
+		&stencil_i18n::tr!("prefs.agents.ai_base_url"),
+		&stencil_i18n::tr!("prefs.agents.ai_base_url_desc"),
 		"https://api.openai.com/v1",
 		|s| s.ai.base_url.clone(),
 		|s, v| v.trim().clone_into(&mut s.ai.base_url),
@@ -309,8 +310,8 @@ fn ai_backend(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel)
 		prefs,
 		model,
 		sec,
-		"API key env",
-		"Optional environment variable name holding an API key.",
+		&stencil_i18n::tr!("prefs.agents.ai_api_key_env"),
+		&stencil_i18n::tr!("prefs.agents.ai_api_key_env_desc"),
 		"OPENAI_API_KEY",
 		|s| s.ai.api_key_env.clone(),
 		|s, v| v.trim().clone_into(&mut s.ai.api_key_env),
@@ -320,8 +321,8 @@ fn ai_backend(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel)
 		prefs,
 		model,
 		sec,
-		"ACP agent",
-		"Preferred ACP agent id; leave blank for the first available.",
+		&stencil_i18n::tr!("prefs.agents.ai_acp_agent"),
+		&stencil_i18n::tr!("prefs.agents.ai_acp_agent_desc"),
 		"claude",
 		|s| s.ai.acp_agent.clone(),
 		|s, v| v.trim().clone_into(&mut s.ai.acp_agent),
@@ -1006,7 +1007,7 @@ fn custom_list(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel
 			claims.borrow_mut().flip(agents, i)
 		});
 		let typed_on = agent.typed;
-		let typed_label = format!("{label_name}: auto-wrap typed CLI");
+		let typed_label = stencil_i18n::tr!("prefs.agents.typed_wrap", name = label_name.as_ref());
 		let sw = doc.mount_component::<Switch>(
 			btns,
 			Switch::default().checked(typed_on).aria_label(typed_label),

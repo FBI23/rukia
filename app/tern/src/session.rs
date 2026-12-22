@@ -1832,6 +1832,7 @@ impl Session {
 			self.settings.native_completion,
 		));
 		env.push(crate::settings::acp_var(&self.settings.agents));
+		env.push(crate::settings::acp_extra_var(&self.settings.agents));
 		let native = self.settings.prompt();
 		let expected = self.expected_shell_bar(native, hosts::host_of(id), cwd);
 		// A native prompt's bar is computed here, in the style shown now:

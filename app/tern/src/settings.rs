@@ -28,10 +28,10 @@ pub use layout::{
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 pub use shell::{
-	ACP_ENV, AgentPlacement, BlockKind, COMPLETE_ENV, ENV_CAPTURE_ENV, EXE_ENV, FocusEdge,
-	LENSES_ENV, MiddlePaste, NewBlocks, PasteSettings, Permission, PointerShape, Scrollbar,
-	SplitDir, TabDir, acp_var, localized_prompt_style_label, pane_vars, prompt_segment_names,
-	prompt_style_label, start_folder_in,
+	ACP_ENV, ACP_EXTRA_ENV, AgentPlacement, BlockKind, COMPLETE_ENV, ENV_CAPTURE_ENV, EXE_ENV,
+	FocusEdge, LENSES_ENV, MiddlePaste, NewBlocks, PasteSettings, Permission, PointerShape,
+	Scrollbar, SplitDir, TabDir, acp_extra_var, acp_var, localized_prompt_style_label, pane_vars,
+	prompt_segment_names, prompt_style_label, start_folder_in,
 };
 use stencil_i18n::LanguagePref;
 use stencil_kit::cell::CellAdjust;

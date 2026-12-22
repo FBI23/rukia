@@ -2128,7 +2128,10 @@ fn agent_items(app: &Tern) -> Vec<Item> {
 		});
 		commands.push(command);
 	}
-	if !default.is_empty() && !commands.iter().any(|c| c == default) {
+	if !default.is_empty()
+		&& !default.eq_ignore_ascii_case(crate::settings::AUTO_AGENT)
+		&& !commands.iter().any(|c| c == default)
+	{
 		let program = crate::program::Program::of_line(default);
 		out.push(Item {
 			action: Action::AgentBlock(commands.len()),
@@ -3874,5 +3877,27 @@ mod tests {
 		app.session.stage_host("me@devbox").expect("a host");
 		hosts::open_pick(&mut app, Pick::Disconnect);
 		assert_eq!(buttons(&mut app).len(), 0, "rows chosen to disconnect need no button");
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn default_auto_agent_never_adds_a_new_auto_block_row() {
+		let app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		let items = super::agent_items(&app);
+		assert!(
+			items
+				.iter()
+				.all(|i| !i.label.to_ascii_lowercase().contains("new auto block")),
+			"unexpected auto row: {:?}",
+			items.iter().map(|i| &i.label).collect::<Vec<_>>()
+		);
+		assert!(
+			!app
+				.palette
+				.agent_blocks
+				.borrow()
+				.iter()
+				.any(|c| c.eq_ignore_ascii_case(crate::settings::AUTO_AGENT))
+		);
 	}
 }

@@ -125,7 +125,18 @@ fn fill(app: &mut Tern) {
 	scope_bar(app);
 	let page = app.phone_ui.bar.new.page;
 	let git = git_line(app);
-	let agent = app.session.settings.agent_command.trim().to_owned();
+	#[cfg(desktop)]
+	let agent = app
+		.session
+		.settings
+		.resolve_agent_command(&app.session.agents)
+		.unwrap_or_default();
+	#[cfg(not(desktop))]
+	let agent = app
+		.session
+		.settings
+		.resolve_agent_command_plain()
+		.unwrap_or_default();
 	let ui = &mut app.ui;
 	ui.on_action::<NewAction>(page, |doc, &action| {
 		super::defer(doc, move |app| match action {
@@ -300,7 +311,18 @@ fn create(app: &mut Tern, kind: Kind) {
 	match kind {
 		Kind::Terminal => launch(app, dir, None, in_tab),
 		Kind::Agent => {
-			let command = app.session.settings.agent_command.trim().to_owned();
+			#[cfg(desktop)]
+			let command = app
+				.session
+				.settings
+				.resolve_agent_command(&app.session.agents)
+				.unwrap_or_default();
+			#[cfg(not(desktop))]
+			let command = app
+				.session
+				.settings
+				.resolve_agent_command_plain()
+				.unwrap_or_default();
 			if command.is_empty() {
 				block(app, Command::NewAgentBlock, in_tab);
 			} else {

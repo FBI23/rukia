@@ -1,4 +1,4 @@
-# Intercepts typed ACP agent CLIs (`claude`, `codex`, `copilot`, `agy`, `vibe`) in
+﻿# Intercepts typed ACP agent CLIs (`claude`, `codex`, `copilot`, `agy`, `vibe`) in
 # `PSConsoleHostReadLine` using PowerShell's AST parser so aliases, wrapper
 # functions, `claude.exe` / `.cmd`, `& (Get-Command claude -CommandType
 # Application)`, leading `$env:VAR = ...;` assignments and absolute paths open
@@ -27,6 +27,14 @@ function global:__ksi_acp_match_cli([string] $name, [ref] $isDirect) {
 	if ($lower -in 'claude', 'codex', 'copilot', 'agy', 'vibe') {
 		$isDirect.Value = $true
 		return $lower
+	}
+	if ($env:TERN_ACP_CLIS) {
+		foreach ($extra in ($env:TERN_ACP_CLIS -split '\s+')) {
+			if ($extra -match '^[A-Za-z_][A-Za-z0-9_-]*$' -and $lower -eq $extra.ToLowerInvariant()) {
+				$isDirect.Value = $true
+				return $extra
+			}
+		}
 	}
 	if ($lower -match '^(claude|codex|copilot|agy|vibe)\.(exe|cmd|bat)$') {
 		return $Matches[1]

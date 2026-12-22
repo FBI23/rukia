@@ -15,17 +15,17 @@ versions (`src/changelog.rs`).
 
 ### Added
 
-- **Generic AI backend**: Git AI help, prompt `?`, Inline AI, and Carly now support OpenAI-compatible/Ollama HTTP APIs, the Anthropic Messages API, and ACP agents via a local MCP tool bridge (`Settings › Agents › AI backend`)
-- **Custom ACP shell wrapping**: custom ACP agents can opt into `typed` shell auto-wrapping with an optional `cli` alias
-- **ACP session links**: Copy link to chat now supports `tern://session?v=1&kind=acp&...` links alongside `tern://omp?...`
-- **Pluggable usage limits**: set `usage_command` in `settings.json` to feed usage widgets from any command emitting the quota JSON schema, and merge ACP vendor quota snapshots
-- Optional `live-audio` Cargo feature for `omp-voice` WebRTC hosting (off by default in standard builds)
+- Git AI, prompt `?`, Inline AI, and Carly can now use OpenAI-compatible/Ollama endpoints, the Anthropic Messages API, or any ready ACP agent with a local tool bridge
+- Custom ACP agents can opt into shell auto-wrapping with an optional command alias
+- Copy link to chat now supports ACP sessions (`tern://session`) with confirmation before resuming
+- Usage widgets can read limits from a custom command
 
 ### Changed
 
-- New agent blocks default to `"auto"`, selecting the first available ACP agent instead of hardcoding `omp`
-- `omp` is no longer auto-offered for installation on first run (manual install remains in the command palette)
-- All known coding agent CLIs (Claude Code, Codex, OpenCode, Gemini CLI, Copilot, Aider, etc.) are recognized as agent panes without requiring `omp`
+- New agent blocks default to the first available ACP agent instead of requiring omp
+- omp is no longer offered for installation automatically on first run (manual install remains in the command palette)
+- Live voice hosting is now opt-in at build time instead of bundled by default
+- Known coding agent CLIs are recognized as agent panes without omp
 
 ## 1.0.2
 

@@ -225,7 +225,11 @@ function __tern_acp_resolve --description "Resolves a command line into __tern_a
 				set cli (string replace -r '^.*/' '' -- $cmd)
 				set rewrote 1
 			case '*'
-				return 1
+				if set -q TERN_ACP_CLIS; and contains -- $cmd (string split -n ' ' -- "$TERN_ACP_CLIS")
+					set cli $cmd
+				else
+					return 1
+				end
 		end
 		set words $words[2..-1]
 		break

@@ -7626,6 +7626,7 @@ dependencies = [
  "agent-client-protocol-schema",
  "flume",
  "getrandom 0.4.3",
+ "libc",
  "parking_lot",
  "regex",
  "serde",

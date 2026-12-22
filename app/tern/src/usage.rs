@@ -41,58 +41,6 @@ impl Report {
 		self.providers.iter().find(|p| p.id == id)
 	}
 
-	/// Merges a live ACP vendor quota snapshot (`quota/status_update`) into
-	/// this report under `agent_id`.
-	#[cfg(desktop)]
-	pub fn merge_acp_quota(&mut self, agent_id: &str, quota: &stencil_acp::ext::QuotaStatus) {
-		let mut windows = Vec::new();
-		for pool in &quota.pools {
-			let pool_label = pool.label.as_deref().or(pool.id.as_deref());
-			for meter in &pool.meters {
-				let Some(percent) = meter.used_percent else {
-					continue;
-				};
-				let (label, duration) = match meter.window.as_deref() {
-					Some("PT5H") => (String::from("5h"), Some(Duration::from_hours(5))),
-					Some("P7D") => (String::from("7d"), Some(Duration::from_hours(7 * 24))),
-					Some("P30D") => (String::from("30d"), Some(Duration::from_hours(30 * 24))),
-					Some(other) => (other.to_owned(), None),
-					None => (meter.label.clone().unwrap_or_else(|| String::from("limit")), None),
-				};
-				let resets = meter.resets_at.and_then(|s| Timestamp::from_second(s).ok());
-				windows.push(Window {
-					label,
-					duration,
-					meter: pool.id.clone(),
-					model: pool_label.map(str::to_owned),
-					used: (percent / 100.0).clamp(0.0, 1.0) as f32,
-					resets,
-					accounts: 1,
-				});
-			}
-		}
-		if windows.is_empty() {
-			return;
-		}
-		let name = capitalized(agent_id);
-		if let Some(existing) = self.providers.iter_mut().find(|p| p.id == agent_id) {
-			existing.windows = windows;
-			existing.held = None;
-		} else {
-			self.providers.push(Provider {
-				id: agent_id.to_owned(),
-				name,
-				windows,
-				accounts: Vec::new(),
-				quiet: Vec::new(),
-				held: None,
-			});
-			self
-				.providers
-				.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-		}
-	}
-
 	/// Keeps `last`'s reading of each provider omp went silent on (its
 	/// broker out of reach, its cache just cleared) while the reading is
 	/// within [`HOLD`] of `now`, marked [`Provider::held`]. A provider whose
@@ -1086,7 +1034,7 @@ mod fetcher {
 
 	/// One run: `custom_command` when configured, else `omp usage --json`
 	/// when `omp` is installed, else an empty report cleanly.
-	fn run(fresh: bool, custom_command: &str) -> Outcome {
+	pub(super) fn run(fresh: bool, custom_command: &str) -> Outcome {
 		if !custom_command.is_empty() {
 			let mut command = if cfg!(windows) {
 				let mut cmd = std::process::Command::new("cmd");
@@ -1639,28 +1587,13 @@ mod tests {
 		assert_eq!(left(4 * 86_400 + 3 * 3_600 + 59 * 60), "4d3h");
 	}
 
-	#[cfg(desktop)]
+	#[cfg(all(desktop, unix))]
 	#[test]
-	fn merge_acp_quota_records_pools_and_replaces_existing_agent() {
-		let mut report = Report::default();
-		let quota = stencil_acp::ext::QuotaStatus {
-			pools: vec![stencil_acp::ext::QuotaPool {
-				id:     Some(String::from("plan")),
-				label:  Some(String::from("Plan")),
-				meters: vec![stencil_acp::ext::QuotaMeter {
-					label:        Some(String::from("5-hour")),
-					used_percent: Some(42.5),
-					window:       Some(String::from("PT5H")),
-					resets_at:    Some(1_700_000_000),
-					status:       None,
-				}],
-			}],
-		};
-		report.merge_acp_quota("claude", &quota);
-		let p = report.provider("claude").expect("claude provider");
+	fn custom_usage_command_feeds_report() {
+		let cmd = r#"printf '{"reports":[{"provider":"custom","limits":[{"scope":{"provider":"custom","windowId":"5h"},"window":{"id":"5h","label":"5h"},"amount":{"usedFraction":0.25},"status":"ok"}]}]}'"#;
+		let report = fetcher::run(false, cmd).expect("custom usage report");
+		let p = report.provider("custom").expect("custom provider");
 		assert_eq!(p.windows.len(), 1);
-		assert_eq!(p.windows[0].label, "5h");
-		assert!((p.windows[0].used - 0.425).abs() < 1e-4);
-		assert!(p.windows[0].resets.is_some());
+		assert!((p.windows[0].used - 0.25).abs() < 1e-4);
 	}
 }
