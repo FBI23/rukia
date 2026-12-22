@@ -25,6 +25,8 @@ stencil-cfg.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 flume.workspace = true
 parking_lot.workspace = true
+stencil-acp.workspace = true
+stencil-ai.workspace = true
 stencil-thread.workspace = true
 tokio.workspace = true
 

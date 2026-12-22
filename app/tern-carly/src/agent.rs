@@ -32,12 +32,13 @@ use serde_json::{Value, json};
 use stencil_thread::{Later, Wake};
 
 use crate::{
+	backend::CarlyProcess,
 	event::{Answer, Attachment, Call, Dictation, Event, Image, Origin, Tool, ToolState, Voice},
 	heartbeat,
 	history::{self, reply, str_of, visible_text},
 	memory::{self, Workspace},
 	prompt,
-	rpc::{Launcher, Process},
+	rpc::Launcher,
 	schedule::TaskId,
 };
 
@@ -67,8 +68,11 @@ const EVENTS: &[&str] = &[
 
 /// How Carly runs.
 pub struct Config {
-	/// Builds the omp command.
+	/// Builds the omp command (legacy fallback).
 	pub launcher:  Launcher,
+	/// Provider-agnostic AI configuration (Direct HTTP, ACP + MCP, or legacy
+	/// omp).
+	pub ai:        stencil_ai::AiConfig,
 	/// The omp model selector (`@smol`).
 	pub model:     String,
 	/// The memory workspace ([`Workspace`]).
@@ -120,8 +124,8 @@ struct Day {
 
 /// The running child and what is in flight on it.
 struct Child {
-	/// The process.
-	process:  Process,
+	/// The backend process/worker.
+	process:  CarlyProcess,
 	/// The job sent and not settled, with its request id.
 	job:      Option<(String, Job)>,
 	/// The agent run streaming now.
@@ -288,6 +292,14 @@ impl Agent {
 			|| self.child.as_ref().is_some_and(|c| {
 				c.turn.is_some() || c.job.as_ref().is_some_and(|(_, job)| *job != Job::Messages)
 			})
+	}
+
+	/// Whether the active backend supports realtime voice and dictation.
+	pub fn supports_voice(&self) -> bool {
+		self
+			.child
+			.as_ref()
+			.is_some_and(|c| c.process.supports_voice())
 	}
 
 	/// Whether the voice is on.
@@ -800,8 +812,21 @@ impl Agent {
 		if resume {
 			args.push(String::from("--continue"));
 		}
-		let process =
-			Process::start(self.config.launcher.clone(), args, self.workspace.root().to_owned(), wake);
+		let system_prompt = fs::read_to_string(&system_file).unwrap_or_default();
+		let mut ai = self.config.ai.clone();
+		if !self.config.model.trim().is_empty() && !self.config.model.trim().starts_with('@') {
+			ai.model = self.config.model.clone();
+		}
+		let process = CarlyProcess::start(
+			ai,
+			self.config.launcher.clone(),
+			args,
+			self.workspace.root().to_owned(),
+			system_prompt,
+			state.to_path_buf(),
+			resume,
+			wake,
+		);
 		let mut tools: Vec<Value> = self.config.tools.iter().map(definition).collect();
 		tools.extend(memory_tools().iter().map(definition));
 		process.send(&json!({ "type": "set_host_tools", "tools": tools }));
@@ -1675,6 +1700,10 @@ done
 			});
 			let mut carly = Agent::new(Config {
 				launcher,
+				ai: stencil_ai::AiConfig {
+					provider: stencil_ai::Provider::Legacy,
+					..stencil_ai::AiConfig::default()
+				},
 				model: String::from("@smol"),
 				workspace: root.join("workspace"),
 				state: root.join("state").join("main"),

@@ -183,6 +183,7 @@ stencil-hpatch.workspace = true
 # Signed build manifests (`signed`): RSA signatures by Stencil's release key.
 rsa.workspace = true
 stencil-acp.workspace = true
+stencil-ai.workspace = true
 tern-acpchat.workspace = true
 # `tern ask`: a `?` line at the prompt, answered by omp in the pane.
 tern-ask.workspace = true

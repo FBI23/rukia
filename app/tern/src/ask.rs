@@ -20,6 +20,8 @@ use std::{
 
 use tern_ask::{End, Request};
 
+/// The environment variable naming the provider when `--provider` doesn't.
+const PROVIDER_ENV: &str = "TERN_ASK_PROVIDER";
 /// The environment variable naming the model when `--model` doesn't.
 const MODEL_ENV: &str = "TERN_ASK_MODEL";
 /// The environment variable naming the thinking level when `--thinking`
@@ -39,7 +41,26 @@ pub fn main() -> ExitCode {
 		},
 	};
 	request.cwd = workdir(&request.cwd, std::env::current_dir().ok(), crate::session::home_dir());
-	match tern_ask::run(Request { omp: crate::omp::command(), ..request }) {
+	#[cfg(desktop)]
+	let ai = {
+		let settings = crate::settings::Settings::load();
+		let mut cfg = settings.ai_config(true);
+		if let Some(p) = std::env::var(PROVIDER_ENV)
+			.ok()
+			.filter(|v| !v.trim().is_empty())
+		{
+			cfg.provider = stencil_ai::Provider::parse(&p);
+		}
+		if matches!(request.ai.provider, stencil_ai::Provider::Auto) {
+			cfg
+		} else {
+			cfg.provider = request.ai.provider;
+			cfg
+		}
+	};
+	#[cfg(not(desktop))]
+	let ai = request.ai;
+	match tern_ask::run(Request { omp: crate::omp::command(), ai, ..request }) {
 		Ok(End::Used(_) | End::Replied) => ExitCode::SUCCESS,
 		Ok(End::Dismissed) => ExitCode::from(130),
 		Ok(End::Failed) => ExitCode::FAILURE,
@@ -75,6 +96,13 @@ fn parse(
 	let mut request = Request {
 		question: String::new(),
 		omp:      None,
+		ai:       stencil_ai::AiConfig {
+			provider: from_env(PROVIDER_ENV)
+				.map(|p| stencil_ai::Provider::parse(&p))
+				.unwrap_or_default(),
+			fast: true,
+			..stencil_ai::AiConfig::default()
+		},
 		model:    from_env(MODEL_ENV).unwrap_or_else(|| tern_ask::MODEL.to_owned()),
 		thinking: from_env(THINKING_ENV).unwrap_or_else(|| tern_ask::THINKING.to_owned()),
 		shell:    None,
@@ -100,6 +128,7 @@ fn parse(
 			})
 		};
 		match flag.as_str() {
+			"--provider" => request.ai.provider = stencil_ai::Provider::parse(&value()?),
 			"--model" => request.model = value()?,
 			"--thinking" => request.thinking = value()?,
 			"--shell" => request.shell = Some(value()?),

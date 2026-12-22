@@ -83,9 +83,27 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 			on:click={|doc: &mut Document, _| crate::view::defer(doc, |app| Command::CarlyNewConversation.run(app))}><i:sparkle/>{stencil_i18n::tr!("prefs.carly.new_conversation")}</button>
 	);
 
-	// The realtime voice runs on omp's machine: only a Carly in this process
-	// has it.
-	if model.carly_thinks_here {
+	// Realtime voice runs on the legacy omp backend only.
+	let voice_provider = matches!(
+		model
+			.settings
+			.ai
+			.provider
+			.trim()
+			.to_ascii_lowercase()
+			.as_str(),
+		"legacy"
+	) || (matches!(
+		model
+			.settings
+			.ai
+			.provider
+			.trim()
+			.to_ascii_lowercase()
+			.as_str(),
+		"" | "auto"
+	) && model.agents_omp);
+	if model.carly_thinks_here && voice_provider {
 		voice(doc, prefs, model);
 	}
 

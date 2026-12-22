@@ -1100,6 +1100,9 @@ pub struct Settings {
 	/// (Settings › Notebooks).
 	#[section]
 	pub notebook:                notebook::NotebookSettings,
+	/// Shared AI backend settings (Git AI, `?` Ask, Inline AI, Carly).
+	#[section]
+	pub ai:                      ai::AiSettings,
 	/// Carly, the assistant: her model, voice and heartbeat (Settings ›
 	/// Carly).
 	#[section]
@@ -1401,6 +1404,13 @@ impl Settings {
 			return Some(crate::agents::acp_command(&agent.id));
 		}
 		agents.omp().then(|| String::from(DEFAULT_AGENT))
+	}
+
+	/// Resolves the shared AI backend configuration for this settings snapshot.
+	#[cfg(desktop)]
+	#[must_use]
+	pub fn ai_config(&self, fast: bool) -> stencil_ai::AiConfig {
+		self.ai.to_config(&self.agents.custom, fast)
 	}
 
 	/// Non-desktop resolution of [`Self::agent_command`].
@@ -2142,6 +2152,7 @@ impl HibernateSettings {
 }
 
 pub mod agents;
+pub mod ai;
 pub mod carly;
 #[cfg(desktop)]
 pub mod cloud;

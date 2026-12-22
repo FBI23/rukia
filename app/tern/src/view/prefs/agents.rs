@@ -56,6 +56,8 @@ fn host_agents(model: &mut TernPrefsModel) -> &mut AgentSettings {
 /// Builds the page.
 pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	default(doc, prefs, model);
+	#[cfg(desktop)]
+	ai_backend(doc, prefs, model);
 	chat(doc, prefs, model);
 	#[cfg(desktop)]
 	live_voice(doc, prefs, model);
@@ -251,6 +253,78 @@ fn default(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 		],
 		|s| s.agent_placement,
 		|s, v| s.agent_placement = v,
+	);
+}
+
+/// Shared AI backend settings powering Git AI, `?` Ask, Inline AI, and Carly.
+#[cfg(desktop)]
+fn ai_backend(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
+	let sec = section(doc, prefs, "AI backend");
+	let providers: &[(&str, &str)] = &[
+		("auto", "Auto"),
+		("acp", "ACP agent"),
+		("anthropic", "Anthropic"),
+		("openai-compat", "OpenAI-compatible"),
+		("legacy", "omp"),
+	];
+	let options: Vec<(String, &str)> = providers
+		.iter()
+		.map(|(k, v)| ((*k).to_owned(), *v))
+		.collect();
+	super::databases::select(
+		doc,
+		prefs,
+		model,
+		sec,
+		"Provider",
+		"Backend used for Git AI, prompt ?, Inline AI, and Carly.",
+		&options,
+		|s| s.ai.provider.clone(),
+		|s, v| s.ai.provider = v,
+	);
+	text(
+		doc,
+		prefs,
+		model,
+		sec,
+		"Model",
+		"Optional model id; leave blank for the provider default.",
+		"default",
+		|s| s.ai.model.clone(),
+		|s, v| v.trim().clone_into(&mut s.ai.model),
+	);
+	text(
+		doc,
+		prefs,
+		model,
+		sec,
+		"Base URL",
+		"Endpoint for OpenAI-compatible or Ollama servers.",
+		"https://api.openai.com/v1",
+		|s| s.ai.base_url.clone(),
+		|s, v| v.trim().clone_into(&mut s.ai.base_url),
+	);
+	text(
+		doc,
+		prefs,
+		model,
+		sec,
+		"API key env",
+		"Optional environment variable name holding an API key.",
+		"OPENAI_API_KEY",
+		|s| s.ai.api_key_env.clone(),
+		|s, v| v.trim().clone_into(&mut s.ai.api_key_env),
+	);
+	text(
+		doc,
+		prefs,
+		model,
+		sec,
+		"ACP agent",
+		"Preferred ACP agent id; leave blank for the first available.",
+		"claude",
+		|s| s.ai.acp_agent.clone(),
+		|s, v| v.trim().clone_into(&mut s.ai.acp_agent),
 	);
 }
 

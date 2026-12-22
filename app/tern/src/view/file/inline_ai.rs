@@ -96,6 +96,20 @@ pub fn provider_label(settings: &Settings) -> String {
 				model.to_owned()
 			};
 		}
+		if !settings.ai.base_url.trim().is_empty() {
+			let model = settings.ai.model.trim();
+			return if model.is_empty() {
+				String::from("Custom AI")
+			} else {
+				model.to_owned()
+			};
+		}
+		if matches!(
+			settings.ai.provider.trim().to_ascii_lowercase().as_str(),
+			"anthropic" | "openai" | "openai-compat" | "ollama" | "acp"
+		) {
+			return settings.ai.provider.trim().to_owned();
+		}
 		#[cfg(desktop)]
 		if crate::omp::command().is_some() {
 			return format!("Carly ({})", settings.carly.model());
@@ -448,6 +462,48 @@ mod native_stream {
 			let model = {
 				let m = settings.files.edit_prediction_model.trim();
 				if m.is_empty() { "qwen2.5-coder" } else { m }
+			};
+			return stream_openai_or_ollama(
+				&url,
+				model,
+				api_key.as_deref(),
+				system,
+				&messages,
+				cancel,
+				on_chunk,
+			);
+		}
+
+		// 1b. Shared `settings.ai` endpoint (OpenAI-compatible / Ollama /
+		// Anthropic).
+		let ai_base = settings.ai.base_url.trim();
+		if !ai_base.is_empty() {
+			let key_var = settings.ai.api_key_env.trim();
+			let api_key = (!key_var.is_empty())
+				.then(|| std::env::var(key_var).ok())
+				.flatten()
+				.or_else(|| std::env::var("OPENAI_API_KEY").ok())
+				.filter(|k| !k.trim().is_empty());
+			let model = {
+				let m = settings.ai.model.trim();
+				if m.is_empty() || m.starts_with('@') {
+					"gpt-4o-mini"
+				} else {
+					m
+				}
+			};
+			let url = if ai_base.ends_with("/api/chat")
+				|| ai_base.ends_with("/api/generate")
+				|| ai_base.ends_with("/chat/completions")
+			{
+				ai_base.to_owned()
+			} else {
+				let trimmed = ai_base.trim_end_matches('/');
+				if trimmed.ends_with("/v1") {
+					format!("{trimmed}/chat/completions")
+				} else {
+					format!("{trimmed}/v1/chat/completions")
+				}
 			};
 			return stream_openai_or_ollama(
 				&url,

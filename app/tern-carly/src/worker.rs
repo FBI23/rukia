@@ -39,8 +39,11 @@ const RECHECK: Duration = Duration::from_secs(1);
 
 /// Where a hosted agent keeps its files and how it runs omp.
 pub struct Hosted {
-	/// Builds the omp command.
+	/// Builds the omp command (legacy fallback).
 	pub launcher:  Launcher,
+	/// Provider-agnostic AI configuration (Direct HTTP, ACP + MCP, or legacy
+	/// omp).
+	pub ai:        stencil_ai::AiConfig,
 	/// The memory workspace.
 	pub workspace: PathBuf,
 	/// Its own state: the system prompt, omp's sessions, the day.
@@ -134,6 +137,7 @@ impl Worker {
 		let thread = Builder::new("carly-worker", Qos::User).spawn(move || {
 			let mut agent = Agent::new(Config {
 				launcher:  hosted.launcher,
+				ai:        hosted.ai,
 				model:     open.model,
 				workspace: hosted.workspace,
 				state:     hosted.state,
@@ -375,6 +379,10 @@ mod tests {
 		let root = dir.path();
 		let hosted = Hosted {
 			launcher,
+			ai: stencil_ai::AiConfig {
+				provider: stencil_ai::Provider::Legacy,
+				..stencil_ai::AiConfig::default()
+			},
 			workspace: root.join("workspace"),
 			state: root.join("state"),
 			schedule: root.join("schedule.json"),
