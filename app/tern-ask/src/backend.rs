@@ -27,6 +27,9 @@ use crate::{
 /// Default request timeout for one `?` Ask turn.
 const TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Pending host tool call waiting on a response frame.
+type PendingCall = Arc<Mutex<Option<(String, flume::Sender<ToolResult>)>>>;
+
 /// Active backend driving an Ask exchange.
 pub(crate) enum Backend {
 	/// Legacy `omp --mode rpc` subprocess.
@@ -73,7 +76,7 @@ impl Backend {
 	}
 
 	/// Receiver of [`Said`] events.
-	pub(crate) fn said(&self) -> &flume::Receiver<Said> {
+	pub(crate) const fn said(&self) -> &flume::Receiver<Said> {
 		match self {
 			Self::Omp(omp) => omp.said(),
 			Self::Worker { said, .. } => said,
@@ -132,8 +135,8 @@ impl Backend {
 						emit(json!({
 							"type": "host_tool_call",
 							"id": call_id,
-							"name": drive::NAME,
-							"args": args,
+							"toolName": drive::NAME,
+							"arguments": args,
 						}));
 						return wait_tool_result(&in_rx, &call_id, &thread_cancel);
 					}
@@ -182,7 +185,7 @@ impl Backend {
 			let Some(prompt) = wait_prompt(&in_rx) else {
 				return;
 			};
-			let pending: Arc<Mutex<Option<(String, flume::Sender<ToolResult>)>>> = Arc::default();
+			let pending: PendingCall = Arc::default();
 			let router_pending = Arc::clone(&pending);
 			let router_rx = in_rx.clone();
 			let router_cancel = Arc::clone(&thread_cancel);
@@ -224,8 +227,8 @@ impl Backend {
 						handler_emit(json!({
 							"type": "host_tool_call",
 							"id": id,
-							"name": drive::NAME,
-							"args": args,
+							"toolName": drive::NAME,
+							"arguments": args,
 						}));
 						loop {
 							if handler_cancel.load(Ordering::Relaxed) {
@@ -233,7 +236,7 @@ impl Backend {
 							}
 							match rx.recv_timeout(Duration::from_millis(200)) {
 								Ok(res) => return res,
-								Err(flume::RecvTimeoutError::Timeout) => continue,
+								Err(flume::RecvTimeoutError::Timeout) => {},
 								Err(flume::RecvTimeoutError::Disconnected) => {
 									return ToolResult::err("cancelled");
 								},
@@ -327,7 +330,7 @@ fn wait_tool_result(rx: &flume::Receiver<Value>, call_id: &str, cancel: &AtomicB
 				}
 			},
 			Ok(_) => {},
-			Err(flume::RecvTimeoutError::Timeout) => continue,
+			Err(flume::RecvTimeoutError::Timeout) => {},
 			Err(flume::RecvTimeoutError::Disconnected) => return ToolResult::err("cancelled"),
 		}
 	}
@@ -341,14 +344,13 @@ fn parse_tool_result(frame: &Value) -> ToolResult {
 	let text = frame
 		.pointer("/result/content")
 		.and_then(Value::as_array)
-		.map(|items| {
+		.map_or_else(String::new, |items| {
 			items
 				.iter()
 				.filter_map(|item| item.get("text").and_then(Value::as_str))
 				.collect::<Vec<_>>()
 				.join("\n")
-		})
-		.unwrap_or_default();
+		});
 	ToolResult { content: text, is_error }
 }
 
@@ -456,7 +458,7 @@ mod tests {
 				];
 				for body in replies {
 					let (mut stream, _) = listener.accept().expect("accept");
-					let mut buf = [0u8; 32 * 1024];
+					let mut buf = [0u8; 8 * 1024];
 					let _ = stream.read(&mut buf);
 					let text = body.to_string();
 					let resp = format!(
@@ -490,6 +492,8 @@ mod tests {
 			if let Said::Frame(frame) = said {
 				if frame.get("type").and_then(Value::as_str) == Some("host_tool_call") {
 					saw_drive = true;
+					assert_eq!(frame.get("toolName").and_then(Value::as_str), Some("drive"));
+					assert_eq!(frame.pointer("/arguments/command").and_then(Value::as_str), Some("ls"));
 					let id = frame.get("id").and_then(Value::as_str).unwrap();
 					backend.send(&json!({
 						"type": "host_tool_result",

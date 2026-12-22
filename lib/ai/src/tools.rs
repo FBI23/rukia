@@ -196,7 +196,8 @@ fn run_bash(cwd: &Path, args: &Value) -> ToolResult {
 				text.push_str(&String::from_utf8_lossy(&out.stderr));
 			}
 			if text.len() > MAX_OUTPUT_BYTES {
-				text.truncate(MAX_OUTPUT_BYTES);
+				let end = text.floor_char_boundary(MAX_OUTPUT_BYTES);
+				text.truncate(end);
 				text.push_str("\n... [truncated]");
 			}
 			if out.status.success() {

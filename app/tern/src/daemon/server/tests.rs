@@ -742,6 +742,8 @@ fn omp_posts_answer_by_ticket_out_of_order_and_cancels_closes_and_caps_hold() {
 	let (_wakeup, notes) = channel().expect("channel");
 	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
 	daemon.agents.omp_launcher = fake_gateway;
+	daemon.agents.ai_override =
+		Some(stencil_ai::AiConfig { provider: stencil_ai::Provider::Legacy, ..Default::default() });
 	let hello = Request::Hello {
 		version:  wire::VERSION,
 		identity: None,

@@ -36,10 +36,10 @@ pub fn agent(timeout: Duration) -> ureq::Agent {
 	stencil_thread::ureq::agent(config)
 }
 
-/// Executes a single non-streaming chat completion request in OpenAI
+/// Executes a single non-streaming chat completion request in `OpenAI`
 /// `/v1/chat/completions` JSON format against an HTTP [`ResolvedBackend`].
 ///
-/// Anthropic replies are converted back to OpenAI chat completion shape so
+/// Anthropic replies are converted back to `OpenAI` chat completion shape so
 /// existing callers parsing `/choices/0/message/content` work uniformly.
 pub fn chat_complete(
 	backend: &ResolvedBackend,
@@ -70,18 +70,18 @@ pub fn chat_complete(
 				req_body["system"] = Value::String(system);
 			}
 			let reply = post_json(url, None, Some(api_key.as_str()), &req_body, timeout)?;
-			let text = reply
-				.get("content")
-				.and_then(Value::as_array)
-				.map(|blocks| {
-					blocks
-						.iter()
-						.filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
-						.filter_map(|b| b.get("text").and_then(Value::as_str))
-						.collect::<Vec<_>>()
-						.join("")
-				})
-				.unwrap_or_default();
+			let text =
+				reply
+					.get("content")
+					.and_then(Value::as_array)
+					.map_or_else(String::new, |blocks| {
+						blocks
+							.iter()
+							.filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+							.filter_map(|b| b.get("text").and_then(Value::as_str))
+							.collect::<Vec<_>>()
+							.join("")
+					});
 			let answered_model = reply
 				.get("model")
 				.and_then(Value::as_str)
@@ -104,7 +104,6 @@ pub fn chat_complete(
 ///
 /// Updates `history` in place with assistant messages and tool results, emits
 /// [`TurnEvent`]s through `on_event`, and returns the final assistant text.
-#[allow(clippy::too_many_arguments)]
 pub fn run_tool_loop(
 	backend: &ResolvedBackend,
 	system: &str,
@@ -139,7 +138,7 @@ pub fn run_tool_loop(
 		}
 		if !text.is_empty() {
 			on_event(TurnEvent::TextDelta(text.clone()));
-			final_text = text.clone();
+			final_text.clone_from(&text);
 		}
 		history.push(ChatMessage::Assistant { text, tool_calls: tool_calls.clone() });
 		if tool_calls.is_empty() {

@@ -26,7 +26,8 @@ pub enum Provider {
 	/// Pick the best available backend automatically.
 	#[default]
 	Auto,
-	/// OpenAI-compatible HTTP endpoint (OpenAI, Ollama, vLLM, LiteLLM, etc.).
+	/// OpenAI-compatible HTTP endpoint (`OpenAI`, Ollama, vLLM, `LiteLLM`,
+	/// etc.).
 	#[serde(alias = "openai", alias = "ollama")]
 	OpenAiCompat,
 	/// Anthropic Messages API.
@@ -139,17 +140,15 @@ impl AiConfig {
 		let openai_key = explicit_key
 			.clone()
 			.or_else(|| non_empty(env("OPENAI_API_KEY")));
-		let anthropic_key = explicit_key
-			.clone()
-			.or_else(|| non_empty(env("ANTHROPIC_API_KEY")));
+		let anthropic_key = explicit_key.or_else(|| non_empty(env("ANTHROPIC_API_KEY")));
 		let openai_base =
 			non_empty(env("OPENAI_BASE_URL")).unwrap_or_else(|| String::from(DEFAULT_OPENAI_BASE_URL));
 
 		let resolve_openai = || {
-			let raw_url = if !base_url.is_empty() {
-				base_url
-			} else {
+			let raw_url = if base_url.is_empty() {
 				&openai_base
+			} else {
+				base_url
 			};
 			ResolvedBackend::OpenAiCompat {
 				url:     normalize_openai_url(raw_url),
@@ -180,13 +179,17 @@ impl AiConfig {
 				registry: cached.as_ref().map(|(r, _)| r),
 				custom: &self.acp_custom,
 			});
+			// Built-in npm adapters report `available` when the CLI and runner
+			// exist even before the adapter package is installed; verify the
+			// launch spec actually resolves.
+			let ready = |a: &Agent| a.available && stencil_acp::launch::spec(a, dirs, path).is_ok();
 			let wanted = self.acp_agent.trim();
 			if !wanted.is_empty()
-				&& let Some(found) = agents.iter().find(|a| a.id == wanted && a.available)
+				&& let Some(found) = agents.iter().find(|a| a.id == wanted && ready(a))
 			{
 				return Some(found.clone());
 			}
-			agents.into_iter().find(|a| a.available)
+			agents.into_iter().find(ready)
 		};
 
 		match self.provider {
@@ -291,5 +294,45 @@ mod tests {
 
 		let cfg = AiConfig::default();
 		assert!(matches!(cfg.resolve(&none, OsStr::new(""), None), ResolvedBackend::Legacy));
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn auto_resolution_skips_uninstalled_npm_acp_adapters() {
+		use std::os::unix::fs::PermissionsExt as _;
+
+		let tmp = tempfile::tempdir().expect("tempdir");
+		let bin = tmp.path().join("bin");
+		std::fs::create_dir_all(&bin).expect("mkdir");
+		for name in ["claude", "node", "custom-acp"] {
+			let exe = bin.join(name);
+			std::fs::write(&exe, "#!/bin/sh\nexit 0\n").expect("write");
+			std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+		}
+		let dirs = Dirs { agents: tmp.path().join("agents"), cache: tmp.path().join("cache") };
+		let none = |_: &str| None;
+
+		// Only claude + node exist (no installed npm adapter) -> Legacy.
+		let cfg = AiConfig::default();
+		assert!(matches!(cfg.resolve(&none, bin.as_os_str(), Some(&dirs)), ResolvedBackend::Legacy));
+
+		// With an executable custom command agent alongside -> skips claude,
+		// picks custom.
+		let cfg = AiConfig {
+			acp_custom: vec![Custom {
+				id:      String::from("my-acp"),
+				name:    String::from("My ACP"),
+				command: String::from("custom-acp"),
+				args:    Vec::new(),
+				env:     Vec::new(),
+				cli:     None,
+				typed:   false,
+			}],
+			..AiConfig::default()
+		};
+		assert!(matches!(
+			cfg.resolve(&none, bin.as_os_str(), Some(&dirs)),
+			ResolvedBackend::Acp(agent) if agent.id == "my-acp"
+		));
 	}
 }

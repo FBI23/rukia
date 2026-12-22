@@ -48,6 +48,9 @@ struct Inbox {
 	ended:  Option<String>,
 }
 
+/// Pending host tool call waiting on a response frame.
+type PendingCall = Arc<Mutex<Option<(String, flume::Sender<ToolResult>)>>>;
+
 impl CarlyProcess {
 	/// Starts the appropriate backend for `ai` (falling back to `launcher`
 	/// when [`ResolvedBackend::Legacy`] resolves).
@@ -222,8 +225,9 @@ impl CarlyProcess {
 									push(json!({
 										"type": "host_tool_call",
 										"id": call_id,
-										"name": name,
-										"args": args,
+										"toolCallId": call_id,
+										"toolName": name,
+										"arguments": args,
 									}));
 									return wait_host_result(&in_rx, call_id, &t_cancel);
 								}
@@ -253,7 +257,6 @@ impl CarlyProcess {
 		Self::Worker(WorkerHandle { in_tx, inbox, cancel })
 	}
 
-	#[allow(clippy::too_many_arguments)]
 	fn spawn_acp(
 		agent: stencil_acp::catalog::Agent,
 		dirs: stencil_acp::Dirs,
@@ -269,7 +272,7 @@ impl CarlyProcess {
 		let cancel = Arc::new(AtomicBool::new(false));
 		let t_inbox = Arc::clone(&inbox);
 		let t_cancel = Arc::clone(&cancel);
-		let t_wake = wake.clone();
+		let t_wake = wake;
 		let _ = Builder::new("carly-acp", Qos::User).spawn(move || {
 			let push = Arc::new(move |frame: Value| {
 				t_inbox.lock().frames.push_back(frame);
@@ -278,7 +281,7 @@ impl CarlyProcess {
 			let mut host_tools: Vec<ToolDef> = Vec::new();
 			let mut history: Vec<ChatMessage> = Vec::new();
 			let mut session: Option<(AcpSession, mcp_bridge::Server)> = None;
-			let pending: Arc<Mutex<Option<(String, flume::Sender<ToolResult>)>>> = Arc::default();
+			let pending: PendingCall = Arc::default();
 			let (cmd_tx, cmd_rx) = flume::unbounded::<Value>();
 			let router_pending = Arc::clone(&pending);
 			let router_cancel = Arc::clone(&t_cancel);
@@ -389,8 +392,9 @@ impl CarlyProcess {
 									h_push(json!({
 										"type": "host_tool_call",
 										"id": call_id,
-										"name": name,
-										"args": args,
+										"toolCallId": call_id,
+										"toolName": name,
+										"arguments": args,
 									}));
 									loop {
 										if h_cancel.load(Ordering::Relaxed) {
@@ -398,7 +402,7 @@ impl CarlyProcess {
 										}
 										match rx.recv_timeout(Duration::from_millis(100)) {
 											Ok(res) => return res,
-											Err(flume::RecvTimeoutError::Timeout) => continue,
+											Err(flume::RecvTimeoutError::Timeout) => {},
 											Err(flume::RecvTimeoutError::Disconnected) => {
 												return ToolResult::err("cancelled");
 											},
@@ -520,7 +524,7 @@ fn wait_host_result(
 				},
 				_ => {},
 			},
-			Err(flume::RecvTimeoutError::Timeout) => continue,
+			Err(flume::RecvTimeoutError::Timeout) => {},
 			Err(flume::RecvTimeoutError::Disconnected) => return ToolResult::err("cancelled"),
 		}
 	}
@@ -534,14 +538,13 @@ fn parse_tool_result(frame: &Value) -> ToolResult {
 	let text = frame
 		.pointer("/result/content")
 		.and_then(Value::as_array)
-		.map(|items| {
+		.map_or_else(String::new, |items| {
 			items
 				.iter()
 				.filter_map(|item| item.get("text").and_then(Value::as_str))
 				.collect::<Vec<_>>()
 				.join("\n")
-		})
-		.unwrap_or_default();
+		});
 	ToolResult { content: text, is_error }
 }
 
@@ -670,7 +673,7 @@ mod tests {
 				];
 				for body in replies {
 					let (mut stream, _) = listener.accept().expect("accept");
-					let mut buf = [0u8; 32 * 1024];
+					let mut buf = [0u8; 8 * 1024];
 					let _ = stream.read(&mut buf);
 					let text = body.to_string();
 					let resp = format!(
@@ -717,6 +720,8 @@ mod tests {
 				match frame.get("type").and_then(Value::as_str) {
 					Some("host_tool_call") => {
 						saw_call = true;
+						assert_eq!(frame.get("toolName").and_then(Value::as_str), Some("ping_host"));
+						assert!(frame.get("arguments").is_some());
 						let cid = frame.get("id").and_then(Value::as_str).unwrap();
 						proc.send(&json!({
 							"type": "host_tool_result",
@@ -740,13 +745,19 @@ mod tests {
 		assert!(saw_call && saw_ok);
 
 		proc.send(&json!({ "type": "get_messages", "id": "m1" }));
-		let _ = wrx.recv_timeout(Duration::from_secs(2));
-		let msgs = proc
-			.take()
-			.frames
-			.into_iter()
-			.find(|f| f.get("command").and_then(Value::as_str) == Some("get_messages"))
-			.expect("get_messages reply");
+		let deadline = std::time::Instant::now() + Duration::from_secs(2);
+		let msgs = loop {
+			if let Some(found) = proc
+				.take()
+				.frames
+				.into_iter()
+				.find(|f| f.get("command").and_then(Value::as_str) == Some("get_messages"))
+			{
+				break found;
+			}
+			assert!(std::time::Instant::now() < deadline, "get_messages reply");
+			let _ = wrx.recv_timeout(Duration::from_millis(50));
+		};
 		assert_eq!(
 			msgs
 				.pointer("/data/messages")
@@ -756,7 +767,19 @@ mod tests {
 		);
 
 		proc.send(&json!({ "type": "new_session", "id": "n1" }));
-		let _ = wrx.recv_timeout(Duration::from_secs(2));
+		let deadline = std::time::Instant::now() + Duration::from_secs(2);
+		loop {
+			if proc
+				.take()
+				.frames
+				.into_iter()
+				.any(|f| f.get("command").and_then(Value::as_str) == Some("new_session"))
+			{
+				break;
+			}
+			assert!(std::time::Instant::now() < deadline, "new_session reply");
+			let _ = wrx.recv_timeout(Duration::from_millis(50));
+		}
 		assert!(!tmp.path().join("carly-history.json").exists());
 		server.join().expect("server");
 	}

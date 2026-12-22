@@ -1223,15 +1223,17 @@ impl Daemon {
 					.omp
 					.get_or_insert_with(|| stencil_git::omp::Omp::new(launcher))
 					.clone();
-				let ai_cfg = self
-					.agents
-					.carly_dirs
-					.as_ref()
-					.and_then(|d| d.workspace.parent())
-					.map_or_else(
-						|| crate::settings::Settings::load().ai_config(true),
-						|cfg_dir| crate::settings::Settings::load_from(cfg_dir).ai_config(true),
-					);
+				let ai_cfg = self.agents.ai_override.clone().unwrap_or_else(|| {
+					self
+						.agents
+						.carly_dirs
+						.as_ref()
+						.and_then(|d| d.workspace.parent())
+						.map_or_else(
+							|| crate::settings::Settings::load().ai_config(true),
+							|cfg_dir| crate::settings::Settings::load_from(cfg_dir).ai_config(true),
+						)
+				});
 				let cwd = crate::session::home_dir();
 				let Some(client) = self.clients.get_mut(&from) else {
 					return;

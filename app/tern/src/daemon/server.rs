@@ -811,6 +811,10 @@ fn serve_with(socket: &Path, host: Host<'_>) -> io::Result<Option<i32>> {
 		if let Some((launcher, dirs)) = hosted {
 			daemon.agents.carly_launcher = launcher;
 			daemon.agents.carly_dirs = Some(dirs);
+			daemon.agents.ai_override = Some(stencil_ai::AiConfig {
+				provider: stencil_ai::Provider::Legacy,
+				..Default::default()
+			});
 		}
 	}
 	// SQLite sessions stage their windows' files in the cache, where an
@@ -1161,6 +1165,8 @@ impl Daemon {
 				omp:                          None,
 				#[cfg(hosts)]
 				omp_launcher:                 crate::omp::command,
+				#[cfg(hosts)]
+				ai_override:                  None,
 				#[cfg(hosts)]
 				carlys:                       HashMap::new(),
 				#[cfg(hosts)]

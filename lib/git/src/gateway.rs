@@ -89,11 +89,15 @@ impl Gateway for AiGateway {
 	}
 }
 
+/// Borrowed fallback closure passed to [`dispatch_post`].
+pub type FallbackRef<'a> =
+	dyn Fn(&str, &Value, Duration) -> Result<Value, String> + Send + Sync + 'a;
+
 /// Runs one synchronous chat-completion post through `stencil-ai`, falling
 /// back to `fallback` only when no HTTP or ACP backend resolves.
 pub fn dispatch_post(
 	cfg: &AiConfig,
-	fallback: Option<&(dyn Fn(&str, &Value, Duration) -> Result<Value, String> + Send + Sync)>,
+	fallback: Option<&FallbackRef<'_>>,
 	cwd: &std::path::Path,
 	path: &str,
 	body: &Value,
