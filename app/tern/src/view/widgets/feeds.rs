@@ -464,7 +464,8 @@ pub fn fetch(app: &mut Tern, fresh: bool) {
 		let body = app.ui.body();
 		app.ui.cancel_timer_for(body, timer);
 	}
-	fetcher.fetch(fresh);
+	let custom_cmd = app.session.settings.usage_command.clone();
+	fetcher.fetch(fresh, &custom_cmd);
 }
 
 /// This platform runs no omp.

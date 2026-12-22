@@ -59,7 +59,7 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 	#[cfg(desktop)]
 	ai_backend(doc, prefs, model);
 	chat(doc, prefs, model);
-	#[cfg(desktop)]
+	#[cfg(all(desktop, feature = "live-audio"))]
 	live_voice(doc, prefs, model);
 	notifications(doc, prefs, model);
 	hibernation(doc, prefs, model);
@@ -332,7 +332,7 @@ fn ai_backend(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel)
 /// `/live` voice with, for an omp on another machine
 /// ([`crate::live_audio`]): this machine's devices, saved by id, the system
 /// default first. A saved device not plugged in stays listed by its id.
-#[cfg(desktop)]
+#[cfg(all(desktop, feature = "live-audio"))]
 fn live_voice(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	let sec = section(doc, prefs, &stencil_i18n::tr!("prefs.agents.live_voice"));
 	let options = |devices: omp_voice::VoiceResult<Vec<omp_voice::device::AudioDevice>>,

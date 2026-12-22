@@ -653,6 +653,9 @@ pub struct Settings {
 	/// What an agent block runs, through the login shell; `"auto"` (or empty)
 	/// picks the first available ACP agent (or `omp` if installed).
 	pub agent_command:           String = String::from(AUTO_AGENT),
+	/// Optional command outputting usage quota JSON in the widget report
+	/// schema; empty uses ACP quotas (and `omp usage --json` if installed).
+	pub usage_command:           String,
 	/// The microphone this window hosts an omp's `/live` voice with, for an
 	/// omp on another machine (Settings › Agents › Live voice ›
 	/// Microphone): a device id (`crate::live_audio`); empty uses the

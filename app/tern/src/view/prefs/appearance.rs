@@ -1486,6 +1486,9 @@ fn omp_source(model: &TernPrefsModel, from: &str) -> String {
 /// shows, else its `config.yml`, else its defaults) from the omp profile
 /// Tern reads, or Tern's own with a way back to omp's.
 fn follow(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, sec: NodeId) {
+	if !model.agents_omp && model.theme_source.is_none() {
+		return;
+	}
 	let from = model
 		.theme_source
 		.as_ref()
